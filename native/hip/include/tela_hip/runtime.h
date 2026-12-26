@@ -33,6 +33,24 @@
 #define cudaErrorNoKernelImageForDevice hipErrorNoBinaryForGpu
 #define cudaErrorInvalidPtx hipErrorInvalidKernelFile
 #define cudaErrorUnsupportedPtxVersion hipErrorInvalidImage  // no HIP twin: the nearest "code object unusable" error
+#define cudaErrorECCUncorrectable hipErrorECCNotCorrectable
+#define cudaErrorOperatingSystem hipErrorOperatingSystem
+#define cudaErrorIllegalAddress hipErrorIllegalAddress
+#define cudaErrorLaunchTimeout hipErrorLaunchTimeOut
+#define cudaErrorContextIsDestroyed hipErrorContextIsDestroyed
+#define cudaErrorAssert hipErrorAssert
+#define cudaErrorLaunchFailure hipErrorLaunchFailure
+#define cudaErrorNotSupported hipErrorNotSupported
+#define cudaErrorUnknown hipErrorUnknown
+// CUDA codes HIP has no name for (201 is hipErrorInvalidContext); HIP never returns them. check.h asserts their values.
+#define cudaErrorDevicesUnavailable static_cast<hipError_t>(46)
+#define cudaErrorDeviceUninitialized static_cast<hipError_t>(201)
+#define cudaErrorHardwareStackError static_cast<hipError_t>(714)
+#define cudaErrorIllegalInstruction static_cast<hipError_t>(715)
+#define cudaErrorMisalignedAddress static_cast<hipError_t>(716)
+#define cudaErrorInvalidAddressSpace static_cast<hipError_t>(717)
+#define cudaErrorInvalidPc static_cast<hipError_t>(718)
+#define cudaErrorSystemNotReady static_cast<hipError_t>(802)
 #define cudaMemcpyHostToDevice hipMemcpyHostToDevice
 #define cudaMemcpyDeviceToHost hipMemcpyDeviceToHost
 #define cudaMemcpyDeviceToDevice hipMemcpyDeviceToDevice
@@ -44,6 +62,7 @@
 #define cudaEventDefault hipEventDefault
 #define cudaHostRegisterPortable hipHostRegisterPortable
 #define cudaHostRegisterDefault hipHostRegisterDefault
+#define cudaHostRegisterMapped hipHostRegisterMapped
 #define cudaStreamCaptureStatusNone hipStreamCaptureStatusNone
 #define cudaStreamCaptureStatusActive hipStreamCaptureStatusActive
 #define cudaStreamCaptureStatusInvalidated hipStreamCaptureStatusInvalidated
@@ -60,6 +79,7 @@
 #define cudaDevAttrComputeCapabilityMajor hipDeviceAttributeComputeCapabilityMajor
 #define cudaDevAttrComputeCapabilityMinor hipDeviceAttributeComputeCapabilityMinor
 #define cudaDevAttrIntegrated hipDeviceAttributeIntegrated
+#define cudaDevAttrTccDriver hipDeviceAttributeTccDriver
 #define cudaDevAttrMultiProcessorCount hipDeviceAttributeMultiprocessorCount
 #define cudaDevAttrMemoryClockRate hipDeviceAttributeMemoryClockRate
 #define cudaDevAttrClockRate hipDeviceAttributeClockRate
@@ -81,6 +101,15 @@
 #define cudaFreeHost hipHostFree
 #define cudaHostRegister hipHostRegister
 #define cudaHostUnregister hipHostUnregister
+#define cudaHostGetDevicePointer hipHostGetDevicePointer
+#define cudaMemPool_t hipMemPool_t
+#define cudaUUID_t hipUUID
+#define cudaDeviceGetDefaultMemPool hipDeviceGetDefaultMemPool
+#define cudaMemPoolGetAttribute hipMemPoolGetAttribute
+#define cudaMemPoolAttrReservedMemCurrent hipMemPoolAttrReservedMemCurrent
+#define cudaDeviceGetGraphMemAttribute hipDeviceGetGraphMemAttribute
+#define cudaGraphMemAttrReservedMemCurrent hipGraphMemAttrReservedMemCurrent
+#define cudaDeviceGraphMemTrim hipDeviceGraphMemTrim
 #define cudaMemcpy hipMemcpy
 #define cudaMemcpyAsync hipMemcpyAsync
 #define cudaMemcpy2DAsync hipMemcpy2DAsync

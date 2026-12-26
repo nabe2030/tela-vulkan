@@ -1,6 +1,7 @@
 tela_abi_version
 tela_audio_ref_bytes
 tela_cancel
+tela_caps
 tela_close
 tela_error
 tela_free_vram
@@ -21,3 +22,4 @@ tela_render
 tela_set
 tela_set_progress
 tela_video_bytes
+tela_vram_held

@@ -1,7 +1,7 @@
-#include "check.h"
+#include "common/gpu_support.h"
+#include "common/test_support.h"
 #include "gpu/profile.h"
 #include "tela/engine.h"
-#include "test_gpu_utils.h"
 
 #include <cstdio>
 #include <cstring>

@@ -81,7 +81,7 @@ Coded multiply_swiglu_quantize(const Coded& x, const Weight& fc1, const Weight& 
     // tela-rocm: w4a8_wmma.cuh
     const auto& p = plan.args;
     wmma::Args args{.q_x = p.q_x, .s_x = p.s_x, .q_w = p.q_w, .w_scale = p.w_scale, .M = p.M, .N = 2 * p.N_half,
-                    .K = p.K, .s_x_stride = p.s_x_stride, .fc2_smooth = p.fc2_smooth, .fc2_lora_down = p.fc2_lora_down,
+                    .K = p.K, .s_x_stride = p.s_x_stride, .w_scale_stride = 2 * p.N_half, .fc2_smooth = p.fc2_smooth, .fc2_lora_down = p.fc2_lora_down,
                     .fc2_codes = p.fc2_codes, .fc2_s_x = p.fc2_s_x, .fc2_lora_t_f32 = p.fc2_lora_t_f32,
                     .act_out = p.act_out, .fc2_s_stride = p.fc2_s_stride};
     if (p.fc1_rank == kRank32 && p.lora_t != nullptr && p.lora_up != nullptr)

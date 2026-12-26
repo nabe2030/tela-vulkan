@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/admission.h"
+
 #include <cstddef>
 #include <span>
 #include <utility>
@@ -10,6 +12,7 @@ namespace tela {
 struct Slot {
   std::size_t bytes = 0;
   int first = 0, last = 0;
+  std::size_t align_bytes = 0;
 };
 
 struct Placement {
@@ -30,9 +33,12 @@ class Arena {
   Arena(const Arena&) = delete;
   Arena& operator=(const Arena&) = delete;
   Arena(Arena&& other) noexcept
-      : base_(std::exchange(other.base_, nullptr)), capacity_(std::exchange(other.capacity_, 0)) {
+      : base_(std::exchange(other.base_, nullptr)),
+        capacity_(std::exchange(other.capacity_, 0)),
+        device_(std::exchange(other.device_, -1)),
+        grant_(std::move(other.grant_)) {
 #if defined(TELA_HIP)
-    pieces_ = std::exchange(other.pieces_, {});
+    pieces_ = std::exchange(other.pieces_, {});  // tela-rocm: see below
 #endif
   }
   Arena& operator=(Arena&& other) noexcept {
@@ -40,8 +46,10 @@ class Arena {
       release();
       base_ = std::exchange(other.base_, nullptr);
       capacity_ = std::exchange(other.capacity_, 0);
+      device_ = std::exchange(other.device_, -1);
+      grant_ = std::move(other.grant_);
 #if defined(TELA_HIP)
-      pieces_ = std::exchange(other.pieces_, {});
+      pieces_ = std::exchange(other.pieces_, {});  // tela-rocm: see below
 #endif
     }
     return *this;
@@ -56,6 +64,8 @@ class Arena {
  private:
   std::byte* base_ = nullptr;
   std::size_t capacity_ = 0;
+  int device_ = -1;
+  admission::Ledger::Grant grant_;
 #if defined(TELA_HIP)
   std::vector<void*> pieces_;  // tela-rocm: physical pieces mapped back to back from base_
 #endif

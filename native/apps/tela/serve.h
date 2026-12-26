@@ -6,6 +6,7 @@
 #include "render_spec.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -99,6 +100,14 @@ struct ProgressRelay {
 
 std::string validate_http_preview(std::string_view raw);
 
+struct ServeClock {
+  using SteadyNowFn = std::chrono::steady_clock::time_point (*)() noexcept;
+  using UnixNowFn = std::int64_t (*)() noexcept;
+  SteadyNowFn steady_now = nullptr;
+  UnixNowFn unix_now = nullptr;
+  bool is_virtual = false;
+};
+
 struct RenderBackend {
   std::function<RenderResult(const RenderSpec&, const ProgressFn&)> render;
   std::function<RenderResult(const RenderSpec&, const ProgressFn&, const PreviewFn&)> render_with_preview;
@@ -110,8 +119,8 @@ struct RenderBackend {
   std::function<nlohmann::json()> list_models;
   std::function<std::optional<engine::ModelSpec>(std::string_view)> resolve_spec;
   std::function<const engine::Family*(std::string_view)> resolve_family;
-  std::function<void(std::span<const std::filesystem::path>, const std::filesystem::path&,
-                     const engine::VideoEncodeOptions&, std::string_view)> concat_clips;
+  std::function<void(std::span<const std::filesystem::path>, const std::filesystem::path&, std::string_view)>
+      concat_clips;
   std::string gpu_name = "CUDA GPU";
   std::string default_model = "tela";
   std::filesystem::path models_dir;
@@ -136,6 +145,7 @@ struct RenderBackend {
   std::function<std::size_t()> vram_held;  // device bytes the engine holds, from HeldSnapshot
   bool start_free = false;
   std::int64_t idle_unload_ms = 0;
+  ServeClock clock{};
 };
 
 bool has_header_crlf(std::string_view value) noexcept;
@@ -160,6 +170,7 @@ class HttpServer {
   void set_draining(bool draining) noexcept;
   bool is_ready() const noexcept;
   std::uint64_t renders() const noexcept;
+  void advance_clock_for_test() noexcept;
 
  private:
   struct Impl;

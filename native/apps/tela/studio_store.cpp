@@ -1,6 +1,7 @@
 #include "studio_store.h"  // tela-rocm
 
 #include "core/os.h"
+#include "core/parse.h"
 #include "core/sha256.h"
 
 #include <algorithm>
@@ -48,7 +49,7 @@ bool is_id(std::string_view id) {  // lowercase hex only, so ref_path cannot wal
   return id.size() == 16 && std::all_of(id.begin(), id.end(), [](unsigned char c) { return std::isxdigit(c) && !std::isupper(c); });
 }
 
-fs::path sidecar_of(const fs::path& output) { return fs::path(output.string() + std::string(k_sidecar_ext)); }
+fs::path sidecar_of(fs::path output) { return output += k_sidecar_ext; }
 
 constexpr std::string_view k_advanced[] = {  // the page's box only: never device, reset or models, never a path
     "sampler", "shift", "step-cache", "window-frames", "window-overlap", "window-rope", "window-blend", "crf"};
@@ -63,7 +64,7 @@ std::string advanced_key(std::string key) {  // `_` and `-` spell the same optio
 }
 
 const std::string& lora_file(const std::string& file) {  // relative to loras/, as /studio/models lists them
-  const fs::path p(file);
+  const fs::path p = parse::path_from_utf8(file);
   if (p.has_root_name() || p.has_root_directory() || file.find("..") != std::string::npos ||
       file.find_first_of(":\\") != std::string::npos)
     throw BadRequest("LoRA '" + file + "' must be a path relative to loras/ without traversal", "loras");
@@ -96,7 +97,8 @@ struct File {  // os::open_file_write takes wide paths on Windows; closes on eve
 };
 
 void write_atomic(const fs::path& path, const std::string& text) {
-  const fs::path part = fs::path(path.string() + ".part");
+  fs::path part = path;
+  part += ".part";
   {
     File f(part);
     if (!f.write(text.data(), text.size()) || !f.close()) throw std::runtime_error("cannot write " + part.string());
@@ -182,14 +184,15 @@ output_name::ReservedPath Store::reserve_output(const json& s) const {
     std::from_chars(size.data(), size.data() + x, f.width);
     std::from_chars(size.data() + x + 1, size.data() + size.size(), f.height);
   }
-  f.model = fs::path(s.value("checkpoint", std::string{})).stem().string();
+  f.model = parse::utf8_from_path(parse::path_from_utf8(s.value("checkpoint", std::string{})).stem());
   if (s.contains("quant") && s["quant"].is_object()) f.quant = s["quant"].value("dit", std::string{});
   if (s.contains("refs") && s["refs"].is_array()) {
     const json index = read_json(refs_ / "index.json");
     for (const json& r : s["refs"]) {
       if (r.value("kind", std::string{}) != "video") continue;
       const std::string id = r.value("id", std::string{});
-      if (index.is_object() && index.contains(id) && index[id].is_string()) f.guide = fs::path(index[id].get<std::string>()).stem().string();
+      if (index.is_object() && index.contains(id) && index[id].is_string())
+        f.guide = parse::utf8_from_path(parse::path_from_utf8(index[id].get<std::string>()).stem());
       break;
     }
   }
