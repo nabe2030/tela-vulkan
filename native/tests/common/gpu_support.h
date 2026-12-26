@@ -79,9 +79,8 @@ struct VramScope {
   }
 
 #if defined(TELA_HIP)
-  // tela-rocm: an AMD stream holds device memory until destroyed (12.75 MiB on gfx1201; a CUDA stream holds none), and
-  // the code under test keeps its own stream alive across checks (the engine's from tela_open to tela_close). The slack
-  // allows exactly one stream, measured here.
+  // tela-rocm: an AMD stream holds VRAM until destroyed (12.75 MiB on gfx1201), and the code under test keeps one alive
+  // across checks (the engine's from tela_open to tela_close), so the slack allows exactly one, measured here.
   static std::size_t stream_bytes() {
     static const std::size_t bytes = [] {
       cudaStream_t s = nullptr;

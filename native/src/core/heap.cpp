@@ -388,7 +388,7 @@ void Heap::grow(std::size_t target_bytes, std::size_t chunk_bytes, bool is_elast
   const std::size_t remain = aligned_target - mapped_;
   maybe_settle_wddm_regrow(remain);
 #if defined(TELA_HIP)
-  // tela-rocm: HIP granularity is 64 KiB (CUDA: 2 MiB); mapping at that size takes seconds per GiB
+  // tela-rocm: HIP granularity is 64 KiB (CUDA: 2 MiB), seconds of map calls per GiB; use the WDDM static step
   if (chunk_bytes == 0) chunk_bytes = k_wddm_static_grow_chunk_bytes;
   is_elastic = false;
 #endif

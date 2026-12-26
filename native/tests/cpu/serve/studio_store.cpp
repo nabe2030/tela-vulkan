@@ -102,10 +102,9 @@ void test_put_ref_throwing_reader(const fs::path& root) {
   Store store(root / "throw");
   check::require(!check::error_of([&] {
     const std::string chunk(1 << 20, 'x');
-    store.put_ref("a.png", 3 << 20, [&](const Store::Sink& sink) {
+    store.put_ref("a.png", 3 << 20, [&](const Store::Sink& sink) -> bool {
       (void)sink(chunk.data(), chunk.size());
       throw std::runtime_error("disconnect");
-      return true;
     });
   }).empty(), "feed exception propagates");
   check::require(count_files(root / "throw/.studio/refs") == 0, "no .part left behind");
