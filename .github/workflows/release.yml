@@ -18,6 +18,8 @@ permissions:
 jobs:
   check-ci:
     name: Check main CI on exact SHA
+    # tela-rocm: this workflow publishes upstream's CUDA archives; the fork's releases are source only
+    if: github.repository == 'sfumato-ai/tela'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
