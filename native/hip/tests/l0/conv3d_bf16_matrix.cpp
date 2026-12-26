@@ -1,11 +1,11 @@
 // tela-rocm (new file): conv3d_bf16 against an FP64 oracle over the parameter space its callers use, and repeat
 // determinism. Each case runs three times and every run must match the first bit for bit; the HIP build once ran an
 // mma.sync emulation here whose output changed between identical runs while other processes used the GPU.
-#include "check.h"
+#include "common/test_support.h"
 #include "core/check.h"
 #include "core/cuda_raii.h"
 #include "kernels/conv/conv3d_bf16.h"
-#include "test_gpu_utils.h"
+#include "common/gpu_support.h"
 
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>

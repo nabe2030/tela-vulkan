@@ -148,7 +148,8 @@ void dispatch_impl(const Coded& x, const Weight& w, __nv_bfloat16* y, Gate gate,
   if (m_tiles * n_tiles <= 0) return;
   wmma::Args args{.q_x = static_cast<const std::int8_t*>(x.codes), .s_x = x.group_scale,
                   .q_w = static_cast<const std::uint8_t*>(w.codes), .w_scale = w.w_scale, .bias = w.bias, .y = y,
-                  .gate = gate, .M = x.rows, .N = w.rows, .K = w.cols, .s_x_stride = x.scale_stride};
+                  .gate = gate, .M = x.rows, .N = w.rows, .K = w.cols, .s_x_stride = x.scale_stride,
+                  .w_scale_stride = w.scale_stride > 0 ? w.scale_stride : w.rows};
   if (w.rank > 0 && x.lora_t != nullptr && w.lora_up != nullptr)
     args.low_rank[args.low_rank_count++] = {x.lora_t, w.lora_up, w.rank};
   wmma::launch<epi, GroupSize, HasBias>(args, m_tiles * n_tiles, stream);

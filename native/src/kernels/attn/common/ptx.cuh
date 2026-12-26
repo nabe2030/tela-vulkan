@@ -23,7 +23,7 @@ __device__ __forceinline__ std::uint32_t to_smem(const void* p) {
   return tela::kernels::smem_addr(p);
 }
 
-using tela::l2::cp_async16;
+using tela::kernels::cp_async16;
 
 #if defined(TELA_HIP)
 // tela-rocm: NVIDIA warp-PTX wrappers implemented with exact fragment semantics (tela_hip/ptx_emu.h).

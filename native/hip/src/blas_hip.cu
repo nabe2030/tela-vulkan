@@ -260,6 +260,8 @@ int device_sm(int dev) {
 }
 
 // LDS per workgroup (64 KB on RDNA), as blas.cpp.
+bool device_has_fp4(int) { return false; }  // Blackwell FP4 kernels (*_120a.cu) are not built
+
 int device_smem_optin_bytes(int dev) {
   if (dev < 0) CUDA_CHECK(hipGetDevice(&dev));
   static std::atomic<int> cache[64]{};

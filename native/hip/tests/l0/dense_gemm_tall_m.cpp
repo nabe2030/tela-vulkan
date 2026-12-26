@@ -1,11 +1,11 @@
 // tela-rocm (new file): linear::dense_gemm with m past hipBLASLt's 65536-workgroup cap along m, every row checked
 // against FP64. hipBLASLt on gfx1201 silently wrote wrong rows past 2^20 here (n = 8, 16-row tiles), which put a
 // seam two thirds down 2244 x 2804 SeedVR2 upscales: the VAE encoder's conv_in is one GEMM over all pixels.
-#include "check.h"
+#include "common/test_support.h"
 #include "core/check.h"
 #include "core/cuda_raii.h"
 #include "kernels/linear/blas.h"
-#include "test_gpu_utils.h"
+#include "common/gpu_support.h"
 
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>

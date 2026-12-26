@@ -55,6 +55,7 @@ struct Args {
   LowRank low_rank[k_max_low_rank];
   int low_rank_count;
   int M, N, K, s_x_stride;  // N = weight rows (2 x output columns for the SwiGLU epilogues)
+  int w_scale_stride;       // rows between groups of w_scale: the full weight's when w is a row slice
   bool n_serpentine;
   // swiglu_quant only
   const __nv_bfloat16* fc2_smooth;
@@ -118,7 +119,7 @@ __device__ __forceinline__ void run_mainloop(std::uint8_t* smem, const Args& a, 
   const unsigned short* s_src = reinterpret_cast<const unsigned short*>(
       sa_thread ? a.s_x + (s_ok ? bm + s_row : 0)
                 : (sb_thread && s_ok ? a.w_scale + map_n_row<Dual>(bn, n_half, s_row) : a.s_x));
-  const std::size_t s_stride = sa_thread ? std::size_t(a.s_x_stride) : (sb_thread ? std::size_t(a.N) : 0);
+  const std::size_t s_stride = sa_thread ? std::size_t(a.s_x_stride) : (sb_thread ? std::size_t(a.w_scale_stride) : 0);
   __half* const s_dst = sa_thread ? sa + s_row : sb + (sb_thread ? s_row : 0);
   const int s_slot_stride = sa_thread ? kBM : kBN;
 
