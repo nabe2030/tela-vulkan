@@ -61,6 +61,12 @@ It also reports the per-SM shared memory as the 64 KB per-workgroup limit. An RD
 
 ## Status
 
+- **ROCm 10.2 (in progress, December 2026):** the port builds and runs with ROCm 10.2.0 (clang 24), and `hip.cmake` applies two compiler settings from clang 24 on. HIP SDK 7.2 is still the documented setup and its build is unchanged.
+  - `-fno-slp-vectorize` for `flash.cu`. The SLP vectorizer made its emulated attention spill up to 2,875 registers, which doubled the time to encode a video prompt and to decode a 16 MP still. Without it, on the canonical `crush` scene the prompt takes 6.5 s instead of 25.8 s and the render 148.4 s instead of 169.9 s. HIP SDK 7.2 takes 159.9 s. The results are identical with and without it.
+  - The setting stays limited to that file. With clang 21, turning the vectorizer off for `dense.cu` makes its `mma_int8_f16` kernel give different results from run to run. The cause is not known.
+  - `-ffp-contract=on` for Spark's reblock files, so the fused and separate paths round the same way. `kernels_attn_reblock_large` failed without it. No slowdown was measured.
+  - `kernels_linear_bf16` has a second gfx1201 bit lock for hipBLASLt 1.5, which rounds about 0.05 % of the values differently from the 1.2 in HIP SDK 7.2. The error against FP64 is the same on both versions.
+- **Same seed, two results for 16 MP stills:** the memory plan depends on how much VRAM is free at the start. On the RX 9070 it lands on `qkv_chunk=4096` or `qkv_chunk=0`, and the two round differently, so the picture differs slightly. The `[tela:perf]` line shows which plan ran. Runs with the same plan were identical.
 - **Upstream v0.6.1 merge (December 2026):** 21 commits past `1e3c35d`. The largest is the memory ledger (`core/admission.cpp`, `core/capacity.cpp`), which every GPU and host allocation now reserves from. On the RX 9070, H3 video, `--extend`, `tela decode` and SeedVR2 upscales are bit-identical to `v0.5.26-rocm.2`, with the same peak VRAM. HIP changes for this merge:
   - The HIP `Arena` reserves its 64 MiB pieces from the ledger.
   - The heap maps 32 MiB blocks by default. Upstream's default is the driver's granularity, which is 2 MiB on CUDA and 64 KiB on HIP. Mapping an 11 GiB model in 64 KiB blocks took a 512x512, 56-frame render from 24 s to 98 s; with 32 MiB blocks it takes 25 s.

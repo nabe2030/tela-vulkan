@@ -62,6 +62,25 @@ add_compile_options("-Wno-unused-result" "-Wno-unused-value"
                     "$<$<COMPILE_LANGUAGE:HIP>:-Wno-ignored-attributes>"
                     "$<$<COMPILE_LANGUAGE:HIP>:-Wno-pass-failed>")
 
+# ROCm 10.2 (clang 24) only; the ROCm 7.2 build (clang 21) stays as it was.
+if(CMAKE_HIP_COMPILER_VERSION VERSION_GREATER_EQUAL 24)
+  # The SLP vectorizer packs the scalar math of the emulated MMAs into vectors that keep too many values live, so the
+  # register allocator spills them to scratch memory: attend_kernel ran 2.7 to 4.2 times slower. Results are identical
+  # without it. Only this file: the others gain nothing measurable, and with clang 21 dense.cu's mma_int8_f16 kernel
+  # gave different results from run to run without the vectorizer.
+  set_source_files_properties(src/kernels/flash/flash.cu
+    PROPERTIES COMPILE_OPTIONS "-Xarch_device;-fno-slp-vectorize")
+
+  # Spark's fused and separate reblock paths must agree bit for bit. clang's HIP default (-ffp-contract=fast) fuses a
+  # multiply and an add across statements, so the two paths can round differently (kernels_attn_reblock_large). "on"
+  # fuses only within one expression, which is the same in both.
+  set_source_files_properties(
+    src/kernels/attn/spark/reblock.cu
+    src/kernels/attn/spark/reblock_project.cu
+    src/kernels/attn/spark/summarize.cu
+    PROPERTIES COMPILE_OPTIONS "-ffp-contract=on")
+endif()
+
 # Compile every .cu as HIP.
 function(tela_hip_sources)
   foreach(_src IN LISTS ARGN)
