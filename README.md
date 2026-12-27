@@ -13,7 +13,7 @@ Generate **MiniMax-H3** video with audio and images up to 16 MP on an **AMD Rade
   - [tela studio](#tela-studio): a browser page for hand-driven renders, added by this fork.
 - **Build and run:** see [`native/hip/README.md`](native/hip/README.md) (Windows, ROCm 10.2, VS 2022 Build Tools, CMake 3.28+), and the AMD section of the [agent skill](skills/tela/SKILL.md#amd-rdna4--hip-build-tela-rocm). There are no prebuilt AMD binaries; build from source.
 - **Limits on AMD:** the GPU reports itself to tela as compute capability 8.6, so tela takes its RTX 3090 paths: INT4 (W4A8) and INT8 checkpoints work, FP8 and NVFP4 do not. A 16 GB card needs the INT4 text encoder.
-- **Status:** experimental. Kernel changes are checked bit for bit against the emulation path by the `l0` tests. One open issue: about 1 in 5–8 Ref2VA video renders differ slightly run to run (around 48 dB PSNR, visually identical).
+- **Status:** experimental. Kernel changes are checked bit for bit against the emulation path by the `l0` tests. One open issue: about 1 in 5–8 Ref2VA video renders differ slightly run to run (around 48 dB PSNR, visually identical). Stills can do it too: 1 of 12 runs of the text-to-image benchmark gave a picture of the same quality with visibly different flowers and background.
 - **License:** the same [Business Source License 1.1](LICENSE) (`BUSL-1.1`) as upstream, unchanged, with Sfumato AI's Additional Use Grant and commercial-use terms (free production use for individuals, non-commercial research, and organizations under USD 1M in Total Finances; each version becomes Apache-2.0 four years after its release). BUSL-1.1 covers modified copies and derivative works too. Every changed upstream file is marked `tela-rocm` in the code and listed in [`native/hip/README.md`](native/hip/README.md#modified-upstream-files).
 - **Upstream changes:** this fork tracks `sfumato-ai/tela` and may lag behind it.
 
@@ -36,7 +36,7 @@ Details are in [`docs/studio.md`](docs/studio.md).
 
 ## Benchmarks on AMD (RX 9070, 16 GB)
 
-Measured on tela-rocm `v0.6.1-rocm.1` with an **AMD Radeon RX 9070** (gfx1201, 16 GB), HIP SDK 7.2, driver 32.0.32031.5009 and Windows 11. Inputs, prompts and seeds are the [canonical scenes](docs/calibration/canonical_scenes.md) from [`sfumato-ai/tela-showcase`](https://huggingface.co/datasets/sfumato-ai/tela-showcase).
+Measured on the ROCm 10.2 build of tela-rocm `v0.6.1` with an **AMD Radeon RX 9070** (gfx1201, 16 GB), driver 32.0.32031.5009 and Windows 11. Inputs, prompts and seeds are the [canonical scenes](docs/calibration/canonical_scenes.md) from [`sfumato-ai/tela-showcase`](https://huggingface.co/datasets/sfumato-ai/tela-showcase).
 
 - **Settings:** INT4 checkpoints and the 6-step schedule. Video uses `--quant dit=w4a8 --quant vae-video-dec=int8` and the Pika LoRA as `:branch`.
 - **Method:** each row is a separate `tela render` after a warm-up run, with an empty prompt cache so the text encoder really runs. Video and reference-image rows are the mean of 2 runs. The text-to-image row is the median of 3.
@@ -44,28 +44,28 @@ Measured on tela-rocm `v0.6.1-rocm.1` with an **AMD Radeon RX 9070** (gfx1201, 1
 
 | Workload · `dit=w4a8` + Spark | RX 9070 sampling | RX 9070 render | RTX 4090 DiT | RTX 4090 wall | RX 9070 vs 4090 (DiT) |
 |---|---:|---:|---:|---:|---:|
-| **Ref2VA `crush` (`736×1312` · 73 f, seed 1489)** | `125.6 s` | `160.0 s` | `33.6 s` | `39.6 s` | `3.7×` slower |
-| **Ref2VA `night car` (`1120×864` · 73 f, seed 1490)** | `129.1 s` | `163.3 s` | `34.4 s` | `39.9 s` | `3.8×` slower |
+| **Ref2VA `crush` (`736×1312` · 73 f, seed 1489)** | `118.1 s` | `144.9 s` | `33.6 s` | `39.6 s` | `3.5×` slower |
+| **Ref2VA `night car` (`1120×864` · 73 f, seed 1490)** | `122.0 s` | `148.0 s` | `34.4 s` | `39.9 s` | `3.5×` slower |
 
 The RTX 4090 columns are upstream's own `dit=w4a8` numbers from [`metrics_4090.json`](https://huggingface.co/datasets/sfumato-ai/tela-showcase/blob/main/metrics/metrics_4090.json), measured on an earlier tela version.
 
 | Attention mode · Ref2VA `crush` on RX 9070 | Sampling | Speedup | Render |
 |---|---:|---:|---:|
-| **Dense (`--spark off`)** | `150.6 s` | `1.00×` | `186.1 s` |
-| **Spark (`--spark on`)** | **`125.6 s`** | **`1.20×`** | **`160.0 s`** |
+| **Dense (`--spark off`)** | `139.3 s` | `1.00×` | `167.2 s` |
+| **Spark (`--spark on`)** | **`118.1 s`** | **`1.18×`** | **`144.9 s`** |
 
 | H3-Image `16.82 MP` (`3552×4736`, `minimax-h3-image-int4`, `dit=w4a8`, Spark) on RX 9070 | Sampling | Encode | Decode | Render |
 |---|---:|---:|---:|---:|
-| **Text to image (`ig_03_golden_hallway_t2i`, seed 303)** | `48.0 s` | `4.8 s` | `4.6 s` | `64.1 s` |
-| **Reference image (`ig_01_diner_cara`, `cara-face.png` at `640×768`, seed 101)** | `52.8 s` | `7.7 s` | `4.6 s` | `71.8 s` |
+| **Text to image (`ig_03_golden_hallway_t2i`, seed 303)** | `45.9 s` | `5.2 s` | `3.3 s` | `60.9 s` |
+| **Reference image (`ig_01_diner_cara`, `cara-face.png` at `640×768`, seed 101)** | `50.1 s` | `6.1 s` | `3.3 s` | `66.1 s` |
 
 How to read these:
 
-- **Speed since v0.5.18:** sampling is unchanged for `crush`, dense attention and stills, within about 1%. `night car` is about 2% slower, which is within the spread of its two runs. The stills' render time is about 5 to 6 s longer than in the v0.5.18 table because it now counts the model load.
-- **Video doesn't fit in 16 GB.** Both Ref2VA workloads stream 11 of the 50 DiT blocks from host RAM and peak at about `14.8 GiB`. The 32B text encoder is also reloaded for every CLI run, which makes encoding take about `18 s`. Upstream's warm `tela serve` encode takes about `1.9 s`.
+- **Speed since `v0.6.1-rocm.1`:** renders are 5 to 10% faster than that release, which was built with HIP SDK 7.2. `crush` went from `160.0 s` to `144.9 s`. Part of the video gain may come from free VRAM, because these runs streamed 9 or 10 blocks from host RAM and the older ones streamed 11.
+- **Video doesn't fit in 16 GB.** Both Ref2VA workloads stream 9 or 10 of the 50 DiT blocks from host RAM and peak at about `14.8 GiB`. The 32B text encoder is also reloaded for every CLI run, which makes encoding take about `11 s`. Upstream's warm `tela serve` encode takes about `1.9 s`.
 - **Stills fit.** `16.82 MP` stills keep all 50 blocks on the GPU.
-- **Output depends on free VRAM.** Repeated runs with the same memory plan were bit-identical. When less VRAM is free, tela can split the attention inputs into chunks, and the same seed then gives a slightly different picture.
-- **The printed `DiT` time can be too low on AMD.** In runs with chunked attention it came out about one step short, so these tables use `sample_ms` from the log instead.
+- **Output can change between runs.** Runs with the same memory plan are normally bit-identical, but 1 of the 3 text-to-image runs here differed. That is the open issue listed under Status. Free VRAM matters too: when less VRAM is free, tela can split the attention inputs into chunks, and the same seed then gives a slightly different picture.
+- **The printed `DiT` time can be too low on AMD.** It can come out about one step short, so these tables use `sample_ms` from the log instead.
 - **Not compared:** upstream publishes `16.82 MP` H3-Image numbers only for INT8 and NVFP4 on an RTX PRO 6000. NVFP4 doesn't run on this card and INT8 wasn't tested, so the stills table has no upstream column.
 
 ---
