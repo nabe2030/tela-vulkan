@@ -1,11 +1,20 @@
 # tela-rocm: MiniMax-H3 on AMD Radeon GPUs (ROCm/HIP, Windows)
 
-Generate **MiniMax-H3** video with audio and images up to 16 MP on an **AMD Radeon RX 9070 (RDNA4, gfx1201)** under **ROCm/HIP on Windows**. `tela-rocm` is a ROCm/HIP port of [sfumato-ai/tela](https://github.com/sfumato-ai/tela), a C++20 inference engine with no Python runtime.
+Generate **MiniMax-H3** video with audio and images up to 16 MP on an **AMD Radeon GPU** under **ROCm/HIP on Windows**. It is tuned for and tested on the RX 9070. Its kernels also compile for the RX 6000 series and newer, with no testing there yet. `tela-rocm` is a ROCm/HIP port of [sfumato-ai/tela](https://github.com/sfumato-ai/tela), a C++20 inference engine with no Python runtime.
 
 > [!NOTE]
-> **This is `tela-rocm`, an unofficial community fork of [sfumato-ai/tela](https://github.com/sfumato-ai/tela)** that adds a ROCm/HIP backend for **AMD RDNA4 GPUs (gfx1201, Radeon RX 9070 series) on Windows**. It is not affiliated with or endorsed by Sfumato AI. Report problems with the AMD build here, not upstream. The [original tela README](#original-tela-readme) follows the fork sections; its NVIDIA benchmarks, releases and install commands describe the original CUDA engine.
+> **This is `tela-rocm`, an unofficial community fork of [sfumato-ai/tela](https://github.com/sfumato-ai/tela)** that adds a ROCm/HIP backend for **AMD Radeon GPUs on Windows**. It is not affiliated with or endorsed by Sfumato AI. Report problems with the AMD build here, not upstream. The [original tela README](#original-tela-readme) follows the fork sections; its NVIDIA benchmarks, releases and install commands describe the original CUDA engine.
 
 ## About this fork
+
+| AMD GPU | State |
+|---|---|
+| RX 9070 series, gfx1201 | tuned, tested on an RX 9070 |
+| RX 9060 series, gfx1200 | uses the same tuned kernels, untested |
+| RX 7000 and RX 6000 series, Ryzen AI Max (gfx1151) | the kernels compile for gfx1100, gfx1030 and gfx1151, but none has been run; they use general kernels that are 6 to 10 times slower on an RX 9070 |
+| RX 5000 series and older | not supported |
+
+Reports from other cards are welcome as pull requests. [Adding a GPU family](native/hip/README.md#adding-a-gpu-family) explains how to add tuned kernels.
 
 - **What it adds:**
   - A HIP build of the same engine. The CUDA build is unchanged: every AMD difference lives in `native/hip/` or behind `#if defined(TELA_HIP)`.

@@ -1,7 +1,7 @@
 # tela-rocm: ROCm/HIP backend
 
 This fork adds an AMD ROCm/HIP backend to [sfumato-ai/tela](https://github.com/sfumato-ai/tela).
-The target is **RDNA4 (gfx1201, Radeon RX 9070 series) on Windows** with ROCm.
+It targets AMD Radeon GPUs on Windows with ROCm. It is tuned for and tested on **RDNA4 (gfx1201, Radeon RX 9070 series)**. The kernels also compile for RDNA2 and RDNA3 GPUs, where they have not been run: see [Adding a GPU family](#adding-a-gpu-family).
 The CUDA build is unchanged: every HIP difference is either in `native/hip/` or behind `#if defined(TELA_HIP)`.
 
 ## Build (Windows)
@@ -21,6 +21,17 @@ tar -xzf rocm-10.2.tar.gz -C C:\rocm-10.2
 set HIP_PATH=C:\rocm-10.2\
 native\hip\build.cmd
 ```
+
+For another GPU, download the archive of its family and name the GPU's target in the build:
+
+| GPU | Archive name contains | Build command |
+|---|---|---|
+| RX 9000 series | `gfx120X-all` | `native\hip\build.cmd` for gfx1201, or add `-DCMAKE_HIP_ARCHITECTURES=gfx1200` |
+| RX 7000 series | `gfx110X-all` | `native\hip\build.cmd -DCMAKE_HIP_ARCHITECTURES=gfx1100` |
+| Ryzen AI Max | `gfx1151` | `native\hip\build.cmd -DCMAKE_HIP_ARCHITECTURES=gfx1151` |
+| RX 6000 series | `gfx103X-all` | `native\hip\build.cmd -DCMAKE_HIP_ARCHITECTURES=gfx1030` |
+
+Smaller cards of a series have their own target, such as gfx1101 or gfx1032. Only the first row's gfx1201 build has been linked and run.
 
 The script configures `native\build\hip` with Ninja and ROCm's clang, then builds `tela.exe` and the tests.
 
