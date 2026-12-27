@@ -528,7 +528,7 @@ __device__ __forceinline__ float biased(int s) { return __int_as_float(int(unsig
 __device__ __forceinline__ int chunk_key(int r) { return 8 * ((r >> 1) & 1) + 2 * (r >> 2) + (r & 1); }
 
 struct WaveInt8 {
-  wm::v2i q[head_dim / 16];  // B fragments of this wave's queries, one per 16-byte d step
+  wm::I8Frag q[head_dim / 16];  // B fragments of this wave's queries, one per 16-byte d step
   float qs, m = -INFINITY, c = -INFINITY;
   float l[4] = {0.f, 0.f, 0.f, 0.f};  // per (key % 8) / 2 class, as the mma.sync quad lanes hold it
   float o[head_dim / 16][8] = {};     // O: query 8 (lane / 16) + v, d = 16 dt + lane % 16
@@ -562,10 +562,12 @@ __device__ __forceinline__ float row_lane(float x) {
 
 // Scores of key block Kb: S^T rows 16 Kb + chunk_key(r), scaled by the pairs of row lane 4 Kb + v / 2.
 template <int Kb>
-__device__ __forceinline__ void score_block(uint32_t k_lane, const wm::v2i (&q)[head_dim / 16], float4 kp, float (&t)[8]) {
+__device__ __forceinline__ void score_block(uint32_t k_lane, int half, const wm::I8Frag (&q)[head_dim / 16], float4 kp,
+                                            float (&t)[8]) {
   wm::v8i s = {};
 #pragma unroll
-  for (int ds = 0; ds < head_dim / 16; ++ds) s = wm::mma_s8(wm::lds_v2i((k_lane ^ uint32_t(ds << 4)) + Kb * 16 * head_dim), q[ds], s);
+  for (int ds = 0; ds < head_dim / 16; ++ds) s = wm::mma_s8(wm::load_i8((k_lane ^ uint32_t(ds << 4)) + Kb * 16 * head_dim, half), q[ds], s);
+  s = wm::rows(s);
   t[0] = fmaf(biased(s[0]), row_lane<4 * Kb>(kp.x), row_lane<4 * Kb>(kp.y));
   t[1] = fmaf(biased(s[1]), row_lane<4 * Kb>(kp.z), row_lane<4 * Kb>(kp.w));
   t[2] = fmaf(biased(s[2]), row_lane<4 * Kb + 1>(kp.x), row_lane<4 * Kb + 1>(kp.y));
@@ -595,10 +597,10 @@ __device__ __forceinline__ void softmax_pv_wmma(uint32_t kt, const float2* ks, c
   // Lane n of a row holds the pairs of keys 16 (n / 4) + chunk_key(half + 2 (n % 4)) and the one after it.
   const float4 kp = *reinterpret_cast<const float4*>(ks + 16 * (row >> 2) + chunk_key(half + 2 * (row & 3)));
   float t[tile / 16][8];
-  score_block<0>(k_lane, w.q, kp, t[0]);
-  score_block<1>(k_lane, w.q, kp, t[1]);
-  score_block<2>(k_lane, w.q, kp, t[2]);
-  score_block<3>(k_lane, w.q, kp, t[3]);
+  score_block<0>(k_lane, half, w.q, kp, t[0]);
+  score_block<1>(k_lane, half, w.q, kp, t[1]);
+  score_block<2>(k_lane, half, w.q, kp, t[2]);
+  score_block<3>(k_lane, half, w.q, kp, t[3]);
   static_assert(tile / 16 == 4, "one score_block per 16 keys");
   float top = -3e38f;
 #pragma unroll
@@ -629,13 +631,17 @@ __device__ __forceinline__ void softmax_pv_wmma(uint32_t kt, const float2* ks, c
 #pragma unroll
   for (int j = 0; j < 4; ++j) w.l[j] = fmaf(w.l[j], alpha, float(sum[j]));
 
+  wm::I8Frag pf[tile / 16];
+#pragma unroll
+  for (int kb = 0; kb < tile / 16; ++kb) pf[kb] = wm::i8_from_half(p[kb], half);
   float alpha_e[8];
   per_element(alpha, alpha_e);
 #pragma unroll
   for (int dt = 0; dt < head_dim / 16; ++dt) {
     wm::v8i acc = {};
 #pragma unroll
-    for (int kb = 0; kb < tile / 16; ++kb) acc = wm::mma_u8s8(p[kb], wm::lds_v2i((v_lane ^ uint32_t(kb << 4)) + dt * 16 * 64), acc);
+    for (int kb = 0; kb < tile / 16; ++kb) acc = wm::mma_u8s8(pf[kb], wm::load_i8((v_lane ^ uint32_t(kb << 4)) + dt * 16 * 64, half), acc);
+    acc = wm::rows(acc);
     const float u = vpeak[16 * dt + row];
 #pragma unroll
     for (int v = 0; v < 8; ++v) rescale_add(w.o[dt][v], alpha_e[v], float(acc[v]) * u);  // |acc| < 2^22: exact
@@ -704,7 +710,7 @@ __global__ void __launch_bounds__(warps * 32) attend_dense_wmma(const Params p) 
     float* qscale = reinterpret_cast<float*>(smem + block_rows * head_dim) + warp * 16;
     any_query = stage_queries(p, h, row0, lane, q8, qscale);
 #pragma unroll
-    for (int ds = 0; ds < head_dim / 16; ++ds) w.q[ds] = wm::lds_v2i(to_smem(q8) + swizzle_xor8(row, ds, head_dim) + half);
+    for (int ds = 0; ds < head_dim / 16; ++ds) w.q[ds] = wm::load_i8(to_smem(q8) + swizzle_xor8(row, ds, head_dim) + half, half);
     w.live = qscale[row] >= 0.f;
     w.qs = fmaxf(qscale[row], 0.f);
   }

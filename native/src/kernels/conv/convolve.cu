@@ -40,10 +40,7 @@ struct Epilogue {
 // 128 x 128 tile, 64 x 32 each, over 64-byte K steps double-buffered in smem.
 namespace igemm {
 constexpr int bm = 128, bn = 128, step_bytes = 64, ld = step_bytes + 16, threads = 256;
-using v8f = float __attribute__((ext_vector_type(8)));
-using v8h = _Float16 __attribute__((ext_vector_type(8)));
-using v8i = tela_hip::wmma::v8i;
-using v2i = tela_hip::wmma::v2i;
+namespace wmma = tela_hip::wmma;
 }  // namespace igemm
 
 template <Format format>
@@ -54,7 +51,7 @@ __global__ void __launch_bounds__(igemm::threads) implicit_gemm_kernel(const voi
   using namespace igemm;
   constexpr bool is_int8 = format == Format::int8;
   constexpr int elem = is_int8 ? 1 : 2, chunk = 16 / elem, step_k = step_bytes / elem, sub_k = 16;
-  using Acc = std::conditional_t<is_int8, v8i, v8f>;
+  using Acc = std::conditional_t<is_int8, wmma::v8i, wmma::v8f>;
   __shared__ __align__(16) unsigned char smem[2][2][bm * ld];
 
   const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5, wm = wave & 1, wn = wave >> 1;
@@ -119,33 +116,36 @@ __global__ void __launch_bounds__(igemm::threads) implicit_gemm_kernel(const voi
     for (int u = 0; u < step_k / sub_k; ++u) {
       const int ub = u * sub_k * elem;
       if constexpr (is_int8) {
-        v2i fa[4], fb[2];
+        wmma::I8Frag fa[4], fb[2];
 #pragma unroll
-        for (int mi = 0; mi < 4; ++mi) fa[mi] = tela_hip::wmma::lds_v2i(at + mi * 16 * ld + ub);
+        for (int mi = 0; mi < 4; ++mi) fa[mi] = wmma::load_i8(at + mi * 16 * ld + ub, frag);
 #pragma unroll
-        for (int ni = 0; ni < 2; ++ni) fb[ni] = tela_hip::wmma::lds_v2i(bt + ni * 16 * ld + ub);
+        for (int ni = 0; ni < 2; ++ni) fb[ni] = wmma::load_i8(bt + ni * 16 * ld + ub, frag);
 #pragma unroll
         for (int mi = 0; mi < 4; ++mi)
 #pragma unroll
-          for (int ni = 0; ni < 2; ++ni) acc[mi][ni] = tela_hip::wmma::mma_s8(fa[mi], fb[ni], acc[mi][ni]);
+          for (int ni = 0; ni < 2; ++ni) acc[mi][ni] = wmma::mma_s8(fa[mi], fb[ni], acc[mi][ni]);
       } else {
-        v8h fa[4], fb[2];
+        wmma::F16Frag fa[4], fb[2];
 #pragma unroll
-        for (int mi = 0; mi < 4; ++mi) fa[mi] = *reinterpret_cast<const v8h*>(at + mi * 16 * ld + ub);
+        for (int mi = 0; mi < 4; ++mi) fa[mi] = wmma::load_f16(at + mi * 16 * ld + ub, frag);
 #pragma unroll
-        for (int ni = 0; ni < 2; ++ni) fb[ni] = *reinterpret_cast<const v8h*>(bt + ni * 16 * ld + ub);
+        for (int ni = 0; ni < 2; ++ni) fb[ni] = wmma::load_f16(bt + ni * 16 * ld + ub, frag);
 #pragma unroll
         for (int mi = 0; mi < 4; ++mi)
 #pragma unroll
-          for (int ni = 0; ni < 2; ++ni)
-            acc[mi][ni] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(fa[mi], fb[ni], acc[mi][ni]);
+          for (int ni = 0; ni < 2; ++ni) acc[mi][ni] = wmma::mma_f16(fa[mi], fb[ni], acc[mi][ni]);
       }
     }
     if (st + 1 < steps) store(cur ^ 1);
     __syncthreads();
   }
 
-  // D layout: lane l, element v holds row 8 * (l / 16) + v, column l % 16 of its 16 x 16 tile.
+  // After rows(): lane l, element v holds row 8 * (l / 16) + v, column l % 16 of its 16 x 16 tile.
+#pragma unroll
+  for (int mi = 0; mi < 4; ++mi)
+#pragma unroll
+    for (int ni = 0; ni < 2; ++ni) acc[mi][ni] = wmma::rows(acc[mi][ni]);
 #pragma unroll
   for (int ni = 0; ni < 2; ++ni) {
     const int col = n0 + wn * 32 + ni * 16 + (lane & 15);

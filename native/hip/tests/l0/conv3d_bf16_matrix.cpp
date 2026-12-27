@@ -169,8 +169,11 @@ int main() {
       Rng rng{0x434f4e5633444dULL};
       for (const Case& c : cases) run_case(c, rng, stream);
     };
-    test_gpu::VramScope vram;
     const gpu::Stream stream = gpu::Stream::create(true);
+    // HIP keeps a stream's scratch memory for the life of the process, and wmma_generic.h's kernel spills. A leak in
+    // conv3d_bf16 itself would still show, since it would grow again after this run.
+    run_cases(stream.get());
+    test_gpu::VramScope vram;
     run_cases(stream.get());
     vram.check_clean("conv3d_bf16_matrix");
     std::printf("PASS conv3d_bf16_matrix: conv3d_bf16 matches FP64 and repeats bit for bit\n");
