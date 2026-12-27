@@ -173,6 +173,12 @@ std::vector<TemporalChunk> make_temporal_chunks(int t_lat, int batch_frames, int
   std::vector<TemporalChunk> chunks;
   for (int start = 0; start < t_lat; start += step) {
     const int end = std::min(start + chunk_lat, t_lat);
+#if defined(TELA_HIP)  // tela-rocm: a 3-latent final chunk renders ghosted frames, so keep the full length
+    if (end == t_lat) {
+      chunks.push_back({t_lat - chunk_lat, chunk_lat});
+      break;
+    }
+#endif
     chunks.push_back({start, end - start});
     if (end >= t_lat) break;
   }

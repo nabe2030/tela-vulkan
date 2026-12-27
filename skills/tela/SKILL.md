@@ -17,17 +17,17 @@ This fork (`tela-rocm`) also builds for **AMD RDNA4 (gfx1201, Radeon RX 9070) on
 
 Full details: [`native/hip/README.md`](../../native/hip/README.md).
 
-- **Build (Windows):** needs the AMD HIP SDK 7.2 (`HIP_PATH`), VS 2022 Build Tools (C++), and CMake 3.28+. From `native/`, run `hip\build.cmd`; add `-DTELA_TESTS=ON` for the `l0` tests. The output is `native/build/hip/tela.exe`. To rebuild only the CLI, run `cmake --build build\hip --target tela-cli` from a VS x64 developer prompt.
+- **Build (Windows):** needs ROCm 10.2, VS 2022 Build Tools (C++), and CMake 3.28+. Set `HIP_PATH` to the folder you unpacked ROCm into. HIP SDK 7.2 is no longer supported. From `native/`, run `hip\build.cmd`; add `-DTELA_TESTS=ON` for the `l0` tests. The output is `native/build/hip/tela.exe`. To rebuild only the CLI, run `cmake --build build\hip --target tela-cli` from a VS x64 developer prompt.
 - **Run:**
   - On a system that also has an AMD iGPU, the iGPU is usually HIP device 0: select the discrete card with `HIP_VISIBLE_DEVICES` (for example `1`).
-  - Put `%HIP_PATH%bin` and `ffmpeg` on `PATH`. Without the HIP runtime DLLs on `PATH`, `tela.exe` exits silently (status `0xC0000135`, DLL not found).
+  - Put `%HIP_PATH%\bin` and `ffmpeg` on `PATH`. Without the HIP runtime DLLs on `PATH`, `tela.exe` exits silently (status `0xC0000135`, DLL not found).
   - Optional self-contained layout: keep models, renders and the encode cache inside the checkout, in the gitignored `models/`, `output/` and `cache/` folders. Point `TELA_MODELS`, `TELA_OUTPUT_DIR` and `TELA_CACHE` at them and set `COMFYUI_MODELS=off`; uninstalling is then deleting the checkout and those variables.
   - With that layout, never run `git clean -x`: it deletes the ignored models. Use `git clean -fd`.
 
 ```bat
 :: <checkout> is where you cloned tela-rocm; <ffmpeg> is your ffmpeg bin folder
 set HIP_VISIBLE_DEVICES=1
-set PATH=%HIP_PATH%bin;<ffmpeg>;%PATH%
+set PATH=%HIP_PATH%\bin;<ffmpeg>;%PATH%
 set TELA_MODELS=<checkout>\models
 set TELA_OUTPUT_DIR=<checkout>\output
 set TELA_CACHE=<checkout>\cache

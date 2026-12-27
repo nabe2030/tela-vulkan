@@ -1,19 +1,31 @@
 # tela-rocm: ROCm/HIP backend
 
 This fork adds an AMD ROCm/HIP backend to [sfumato-ai/tela](https://github.com/sfumato-ai/tela).
-The target is **RDNA4 (gfx1201, Radeon RX 9070 series) on Windows** with the AMD HIP SDK.
+The target is **RDNA4 (gfx1201, Radeon RX 9070 series) on Windows** with ROCm.
 The CUDA build is unchanged: every HIP difference is either in `native/hip/` or behind `#if defined(TELA_HIP)`.
 
 ## Build (Windows)
 
 You need:
-- the AMD HIP SDK 7.2 for Windows, which sets `HIP_PATH`;
+- ROCm 10.2 for Windows;
 - Visual Studio 2022 Build Tools with the C++ workload;
 - CMake 3.28 or later.
 
+ROCm 10.2 comes as an archive without an installer. The download is 2.8 GB and unpacks to 11 GB. Set `HIP_PATH` to the
+folder you unpack it into:
+
 ```bat
-native\hip\build.cmd            :: configures build\hip with Ninja + ROCm clang, builds tela.exe and the tests
+mkdir C:\rocm-10.2
+curl -L -o rocm-10.2.tar.gz https://stable.repo.amd.com/rocm/core/tarball/therock-dist-windows-gfx120X-all-10.2.0.tar.gz
+tar -xzf rocm-10.2.tar.gz -C C:\rocm-10.2
+set HIP_PATH=C:\rocm-10.2\
+native\hip\build.cmd
 ```
+
+The script configures `native\build\hip` with Ninja and ROCm's clang, then builds `tela.exe` and the tests.
+
+HIP SDK 7.2 is no longer supported. Its installer sets `HIP_PATH` for the whole system, so if you still have it, set
+`HIP_PATH` to the 10.2 folder in every new console.
 
 ## Run
 
@@ -21,7 +33,7 @@ A system with an AMD iGPU lists it as HIP device 0. Point tela at the discrete c
 
 ```bat
 set HIP_VISIBLE_DEVICES=1
-set PATH=%HIP_PATH%bin;%PATH%
+set PATH=%HIP_PATH%\bin;%PATH%
 native\build\hip\tela.exe doctor
 ```
 
@@ -61,6 +73,11 @@ It also reports the per-SM shared memory as the 64 KB per-workgroup limit. An RD
 
 ## Status
 
+- **ROCm 10.2 (December 2026):** the port now needs ROCm 10.2.0 (clang 24) or later and no longer builds with HIP SDK 7.2. `hip.cmake` applies two compiler settings.
+  - `-fno-slp-vectorize` for `flash.cu`. The SLP vectorizer made its emulated attention spill up to 2,875 registers, which doubled the time to encode a video prompt and to decode a 16 MP still. Without it, on the canonical `crush` scene the prompt takes 6.5 s instead of 25.8 s and the render 148.4 s instead of 169.9 s. HIP SDK 7.2 took 159.9 s. The results are identical with and without it.
+  - `-ffp-contract=on` for Spark's reblock files, so the fused and separate paths round the same way. `kernels_attn_reblock_large` failed without it. No slowdown was measured.
+  - The gfx1201 bit lock of `kernels_linear_bf16` is now the one for hipBLASLt 1.5, which rounds about 0.05 % of the values differently from version 1.2 in HIP SDK 7.2. The error against FP64 is the same on both versions.
+- **Same seed, two results for 16 MP stills:** the memory plan depends on how much VRAM is free at the start. On the RX 9070 it lands on `qkv_chunk=4096` or `qkv_chunk=0`, and the two round differently, so the picture differs slightly. The `[tela:perf]` line shows which plan ran. Runs with the same plan are normally identical; the exception is the known issue below.
 - **Upstream v0.6.1 merge (December 2026):** 21 commits past `1e3c35d`. The largest is the memory ledger (`core/admission.cpp`, `core/capacity.cpp`), which every GPU and host allocation now reserves from. On the RX 9070, H3 video, `--extend`, `tela decode` and SeedVR2 upscales are bit-identical to `v0.5.26-rocm.2`, with the same peak VRAM. HIP changes for this merge:
   - The HIP `Arena` reserves its 64 MiB pieces from the ledger.
   - The heap maps 32 MiB blocks by default. Upstream's default is the driver's granularity, which is 2 MiB on CUDA and 64 KiB on HIP. Mapping an 11 GiB model in 64 KiB blocks took a 512x512, 56-frame render from 24 s to 98 s; with 32 MiB blocks it takes 25 s.
@@ -101,6 +118,7 @@ It also reports the per-SM shared memory as the 64 KB per-workgroup limit. An RD
   - The HIP build now runs its own kernel on `v_wmma_f32_16x16x16_bf16`: 4 waves share a 64 x 64 output tile, 32 x 32 each, with double-buffered LDS fed from registers. It takes 32 channels per K step when `c_in` is a multiple of 32, 16 otherwise, and one zero-padded 16-channel step per tap for the 12-channel patch input. It keeps the CUDA kernel's cache, causal padding, frame replication, temporal stride, nearest 2x upsampling, bias, residual and unaligned-output paths.
   - All five instantiations use 72–105 VGPRs and no scratch. Staged loads use native vector types, since HIP's `uint2`/`uint4` are unions that clang copied through scratch.
   - The fp32 sums run in a different order than `mma.sync`, so outputs differ from the old kernel by rounding. `conv3d_bf16_matrix` checks 11 shapes against an FP64 oracle and requires three runs of each to match bit for bit. `seedvr2_vae` passed 64 of 64 runs, four at a time.
+- **SeedVR2 video splits (`models/seedvr2/window.cpp`):** SeedVR2 splits a long video into parts that fit in free VRAM. Upstream leaves whatever remains as the last part. When that was 3 latent frames, the last 8 frames of a 73-frame video showed ghost lines and broken dots, on ROCm 7.2 and 10.2 alike. The HIP build starts the last part earlier, so every part has the full length. The last part then overlaps more of the one before it and takes a little longer.
 - **Tall GEMMs (`hip/src/blas_hip.cu`):** hipBLASLt on gfx1201 tiles a GEMM's row count into at most 65536 workgroups. Past that (2^20 rows for narrow outputs with 16-row tiles, 2^22 rows at 128 columns), the extra workgroups wrap around and overwrite the first rows, with no error. The SeedVR2 VAE encoder's first layer is one GEMM over every pixel, so 2x upscales of large inputs broke: a 1122x1402 photo (6.35M rows) came out with a mosaic seam two thirds down and wrong detail above it. `dense_gemm` now splits any GEMM over 65536 rows into 65536-row calls. `dense_gemm_tall_m` checks a 1.1M-row GEMM against FP64 on every row for both input layouts (it found 1,039,439 wrong values before the change). The full-size upscale is now clean, bit-identical run to run, and matches upstream's CUDA render in structure.
 - **VRAM placement (Windows):** WDDM puts an allocation that does not fit in VRAM into system memory without an error, and GPU reads of it then run at PCIe speed (~55 GB/s). Three things pushed tela's buffers there:
   - `hipMemGetInfo` ignores other processes' VRAM (the desktop alone holds 2.4 GB of the RX 9070), so the planner overcommitted. `cudaMemGetInfo` now maps to `tela_hip::mem_get_info` (`hip/src/vram.cpp`), which caps free memory by what WDDM reports resident across all processes.
@@ -108,7 +126,7 @@ It also reports the per-SM shared memory as the 64 KB per-workgroup limit. An RD
   - The runtime keeps about 2 GB of freed allocations resident in a cache that later allocations of other sizes do not reuse, so parking weights did not make room. `vram.cpp` sets `GPU_RESOURCE_CACHE_SIZE=0` before the first HIP call unless it is already set.
 
   With these, the 512x512 Ref2VA render went from 50 s to 31–36 s (decode 19 s to 5–11 s), with identical frames.
-- **Known issue (open):** on the RX 9070, about 1 in 5–8 Ref2VA video renders (512x512, 39 frames, Pika LoRA as a branch) gives slightly different latents from the same inputs (48 dB PSNR, so the frames look the same). Per-block hashes put the first difference at a random step and block, in either the attention or the MLP half. The emulation build showed it once too. Ruled out: inputs (text, noise), hipBLASLt (bit-stable over 50 runs per LoRA shape), pageable async copies (HIP stages them like CUDA), and the card (stock clocks). 20 of 20 one-step stills without a LoRA were identical.
+- **Known issue (open):** on the RX 9070, about 1 in 5–8 Ref2VA video renders (512x512, 39 frames, Pika LoRA as a branch) gives slightly different latents from the same inputs (48 dB PSNR, so the frames look the same). Per-block hashes put the first difference at a random step and block, in either the attention or the MLP half. The emulation build showed it once too. Ruled out: inputs (text, noise), hipBLASLt (bit-stable over 50 runs per LoRA shape), pageable async copies (HIP stages them like CUDA), and the card (stock clocks). 20 of 20 one-step stills without a LoRA were identical. Full 6-step stills are affected too: on ROCm 10.2, 1 of 12 runs of the canonical `ig_03_golden_hallway_t2i` scene, all with `qkv_chunk=0` and no LoRA, gave a different picture at 26.6 dB. The quality was the same, but the flowers and background had changed. A program built with HIP SDK 7.2 gave 8 of 8 identical pictures, which is too few runs to say whether 10.2 matters.
 - **Next:**
   1. Native WMMA for the remaining hot kernels (FlashAttention, INT4 GEMM), checked against the emulation path. The INT8 and W4A8 GEMMs now take about 75% of kernel time.
   2. FP8 attention on RDNA4.
@@ -147,9 +165,11 @@ The license (BUSL-1.1) covers modified copies too. Every changed upstream file i
   - `native/src/kernels/linear/int4_quant.cu`: under HIP, `fused_q256_lora_down_r32_kernel` sums `lora_down` per 256-column group and then across groups, the order of the fused SwiGLU epilogue. The emulated MMA rounds each step, so this keeps the split and fused paths bit-exact.
   - `native/src/kernels/linear/linear.h`: under HIP the fused SwiGLU + quantize kernels report their 65,536 B of LDS, so `linear.cpp` keeps the fused path.
   - Spark: upstream's `spark/reblock_project.cu` now stores only the Gram matrix's lower triangle itself (50,688 B), which the fork used to patch in, so `--spark on` runs unmodified. The exact kernels in `spark/exact.cu` (`exact_sparse_wmma`, `exact_dense_wmma`) use native WMMA in the layout of `attend_dense_wmma`: bit-identical to the `mma.sync` emulation on all 200 launches of a 736×1024, 73-frame render, 22 ms instead of 602 ms per launch. That render samples in 60.1 s with `--spark on` against 69.8 s dense (previously 169 s).
+- `native/src/models/seedvr2/window.cpp`: the last temporal part of a split video keeps the full length.
 - `native/src/kernels/common/launch.cuh`: `configure_smem` names the requested size when it is above 64 KB, and `is_aligned8`, `is_aligned16` and `FastDiv` are defined under hipcc too.
 - `native/src/kernels/linear/int8.cu`: the HIP `multiply_swiglu` and `multiply_gate` enforce the same argument contract as the CUDA kernels. The HIP build also implements `multiply_qkv_rope_d256_f16` (Ideogram 4) as a fourth epilogue of the INT8 WMMA GEMM, op for op as the CUDA `direct_gemm_qkv_rope_f16_kernel`. The HIP `multiply_swiglu_quantize` quantizes the SwiGLU output as the CUDA fused kernel does: each 256-column group at its own peak, then rescaled to the row peak.
-- Tests (`native/tests/l0/`):
+- Tests (`native/tests/l0/`, unless a path is given):
+  - `native/tests/cpu/models/seedvr2_window_and_chunk.cpp`: under HIP it expects a full-length last part, and checks that for every clip length up to 40 latent frames.
   - `core_heap.cu`: under HIP the free-memory checks read `hipMemGetInfo` (this process only) and allow for Windows drift and for AMD's driver charging re-created VMM chunks more than their size.
   - `gpu_read.cpp`: uses the raw HIP device properties instead of `nvidia-smi` as its independent source.
   - `kernels_linear_norm.cpp`: clears both output buffers, because the scale padding is never written.

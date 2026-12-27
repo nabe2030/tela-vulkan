@@ -210,7 +210,8 @@ void check_bit_lock() {
 #if defined(TELA_HIP)
   // tela-rocm: tela's bit locks are NVIDIA's; HIP differs in the last bits (hardware exp2/rsqrt, FMA contraction).
   // This is the gfx1201 (RX 9070) lock, written down after every oracle check passed; other AMD GPUs are unlocked.
-  constexpr std::uint64_t k_bit_lock_gfx1201 = 0x52d508a58970c59bull;
+  // hipBLASLt runs the GEMM, so a new version can round differently: this is the lock for 1.5 (ROCm 10.2).
+  constexpr std::uint64_t k_bit_lock_gfx1201 = 0xce4061f6ddea172bull;
   if (tela_hip_is_arch("gfx1201"))
     require(hash == k_bit_lock_gfx1201, "the bits changed against the locked gfx1201 build (a change of numbers, not a bug fix, rewrites the lock)");
   major = 0;  // the fake 8.6 must not select the NVIDIA lock below

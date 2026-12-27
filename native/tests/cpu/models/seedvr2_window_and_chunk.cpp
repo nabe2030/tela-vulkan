@@ -2,8 +2,10 @@
 
 #include "models/seedvr2/window.h"
 
+#include <algorithm>
 #include <cfenv>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -43,7 +45,24 @@ void test_padding_and_chunks() {
   require(multi[1] == TemporalChunk{4, 6}, "chunk 1");
   require(multi[2] == TemporalChunk{8, 6}, "chunk 2");
   require(multi[3] == TemporalChunk{12, 6}, "chunk 3");
+#if defined(TELA_HIP)  // tela-rocm: a 3-latent final chunk renders ghosted frames, so keep the full length
+  require(multi[4] == TemporalChunk{13, 6}, "full-length final chunk 4");
+  for (int t = 1; t <= 40; ++t) {
+    for (int batch = 1; batch <= 81; batch += 4) {
+      const auto chunks = make_temporal_chunks(t, batch, 2, eff_ov);
+      const int len = std::min(t, (batch - 1) / 4 + 1);
+      require(chunks.front().start == 0 && chunks.back().start + chunks.back().len == t, "chunks cover the clip");
+      for (std::size_t i = 0; i < chunks.size(); ++i) {
+        require(chunks[i].len == len, "every chunk is full length");
+        if (i == 0) continue;
+        const int shared = chunks[i - 1].start + chunks[i - 1].len - chunks[i].start;
+        require(chunks[i].start > chunks[i - 1].start && shared >= eff_ov, "chunks advance and keep the overlap");
+      }
+    }
+  }
+#else
   require(multi[4] == TemporalChunk{16, 3}, "runt final chunk 4");
+#endif
 
   const auto w1 = hann_crossfade_weights(1);
   require(w1.size() == 1 && std::abs(w1[0] - 1.0f) < 1e-6f, "fade=1 -> [1.0]");
