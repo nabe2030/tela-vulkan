@@ -36,30 +36,37 @@ Details are in [`docs/studio.md`](docs/studio.md).
 
 ## Benchmarks on AMD (RX 9070, 16 GB)
 
-The upstream benchmark workloads rerun on an **AMD Radeon RX 9070 (gfx1201, 16 GB, ROCm/HIP 7.2, Windows 11)**. Inputs, prompts and seeds come from [`sfumato-ai/tela-showcase`](https://huggingface.co/datasets/sfumato-ai/tela-showcase). The renders use the INT4 checkpoints with `--quant dit=w4a8 --quant vae-video-dec=int8`, the Pika LoRA as `:branch`, and the default 6-step schedule. Each is a single CLI `tela render` after a warm-up run of the same job, so wall time includes the model load. The RTX 4090 column holds upstream's own `dit=w4a8` numbers from [`metrics_4090.json`](https://huggingface.co/datasets/sfumato-ai/tela-showcase/blob/main/metrics/metrics_4090.json), measured with the same configuration.
+Measured on tela-rocm `v0.6.1-rocm.1` with an **AMD Radeon RX 9070** (gfx1201, 16 GB), HIP SDK 7.2, driver 32.0.32031.5009 and Windows 11. Inputs, prompts and seeds are the [canonical scenes](docs/calibration/canonical_scenes.md) from [`sfumato-ai/tela-showcase`](https://huggingface.co/datasets/sfumato-ai/tela-showcase).
 
-| Workload · `dit=w4a8` + Spark | RX 9070 DiT | RX 9070 render | RTX 4090 DiT | RTX 4090 wall | RX 9070 vs 4090 (DiT) |
+- **Settings:** INT4 checkpoints and the 6-step schedule. Video uses `--quant dit=w4a8 --quant vae-video-dec=int8` and the Pika LoRA as `:branch`.
+- **Method:** each row is a separate `tela render` after a warm-up run, with an empty prompt cache so the text encoder really runs. Video and reference-image rows are the mean of 2 runs. The text-to-image row is the median of 3.
+- **Columns:** `Sampling` is the wall time of the 6 DiT steps. `Render` is the whole job, including the model load.
+
+| Workload · `dit=w4a8` + Spark | RX 9070 sampling | RX 9070 render | RTX 4090 DiT | RTX 4090 wall | RX 9070 vs 4090 (DiT) |
 |---|---:|---:|---:|---:|---:|
-| **Ref2VA `crush` (`736×1312` · 73 f, seed 1489)** | `124.9 s` | `156.8 s` | `33.6 s` | `39.6 s` | `3.7×` slower |
-| **Ref2VA `night car` (`1120×864` · 73 f, seed 1490)** | `126.8 s` | `156.9 s` | `34.4 s` | `39.9 s` | `3.7×` slower |
+| **Ref2VA `crush` (`736×1312` · 73 f, seed 1489)** | `125.6 s` | `160.0 s` | `33.6 s` | `39.6 s` | `3.7×` slower |
+| **Ref2VA `night car` (`1120×864` · 73 f, seed 1490)** | `129.1 s` | `163.3 s` | `34.4 s` | `39.9 s` | `3.8×` slower |
 
-| Attention mode · Ref2VA `crush` on RX 9070 | DiT | Speedup | Render |
+The RTX 4090 columns are upstream's own `dit=w4a8` numbers from [`metrics_4090.json`](https://huggingface.co/datasets/sfumato-ai/tela-showcase/blob/main/metrics/metrics_4090.json), measured on an earlier tela version.
+
+| Attention mode · Ref2VA `crush` on RX 9070 | Sampling | Speedup | Render |
 |---|---:|---:|---:|
-| **Dense (`--spark off`)** | `149.0 s` | `1.00×` | `179.5 s` |
-| **Spark (`--spark on`)** | **`124.9 s`** | **`1.19×`** | **`156.8 s`** |
+| **Dense (`--spark off`)** | `150.6 s` | `1.00×` | `186.1 s` |
+| **Spark (`--spark on`)** | **`125.6 s`** | **`1.20×`** | **`160.0 s`** |
 
-| H3-Image `16.82 MP` (`3552×4736`, `minimax-h3-image-int4`, `dit=w4a8`, Spark) on RX 9070 | DiT | Encode | Decode | Render |
+| H3-Image `16.82 MP` (`3552×4736`, `minimax-h3-image-int4`, `dit=w4a8`, Spark) on RX 9070 | Sampling | Encode | Decode | Render |
 |---|---:|---:|---:|---:|
-| **Pure T2I** | `47.8 s` | `5.3 s` | `4.4 s` | `57.7 s` |
-| **Ref (`cara-face.png` at `640×768`)** | `53.0 s` | `9.0 s` | `4.3 s` | `66.9 s` |
+| **Text to image (`ig_03_golden_hallway_t2i`, seed 303)** | `48.0 s` | `4.8 s` | `4.6 s` | `64.1 s` |
+| **Reference image (`ig_01_diner_cara`, `cara-face.png` at `640×768`, seed 101)** | `52.8 s` | `7.7 s` | `4.6 s` | `71.8 s` |
 
 How to read these:
 
-- **Not yet re-measured after the v0.5.25 merge.** These numbers come from the fork at upstream v0.5.18. The merge brings upstream's new kernels and planner changes, so they need a rerun on the RX 9070.
-- **Measured before the December 2026 upstream merge.** After it, `crush` takes `121.8 s` DiT with Spark and `146.7 s` dense (`151.5 s` and `176.0 s` render), even though upstream's new VRAM planner streams 16 of the 50 DiT blocks instead of 7. On AMD the LoRA branch skips upstream's new `mma.sync` fast path, which runs emulated on RDNA, and uses the BLAS GEMMs; with that path the branch cost `19` to `20 s` more per render. The output stays within `27`–`30 dB` PSNR of the earlier renders.
-- **Video doesn't fit in 16 GB.** The two Ref2VA workloads stream 7 of the 50 DiT blocks from host RAM. Upstream peaked at `15.7` to `17.6 GiB` on the 4090. The 32B text encoder is also evicted after every prompt and reloaded on the next run, which is most of the `~20 s` encode time; upstream's warm `tela serve` encode is about `1.9 s`.
-- **Stills fit.** `16.82 MP` stills run fully resident (`0/50` streamed blocks).
-- **Not compared:** upstream publishes `16.82 MP` H3-Image numbers only for INT8 and NVFP4 on an RTX PRO 6000. Neither precision runs on this card, so the stills table has no upstream column.
+- **Speed since v0.5.18:** sampling is unchanged for `crush`, dense attention and stills, within about 1%. `night car` is about 2% slower, which is within the spread of its two runs. The stills' render time is about 5 to 6 s longer than in the v0.5.18 table because it now counts the model load.
+- **Video doesn't fit in 16 GB.** Both Ref2VA workloads stream 11 of the 50 DiT blocks from host RAM and peak at about `14.8 GiB`. The 32B text encoder is also reloaded for every CLI run, which makes encoding take about `18 s`. Upstream's warm `tela serve` encode takes about `1.9 s`.
+- **Stills fit.** `16.82 MP` stills keep all 50 blocks on the GPU.
+- **Output depends on free VRAM.** Repeated runs with the same memory plan were bit-identical. When less VRAM is free, tela can split the attention inputs into chunks, and the same seed then gives a slightly different picture.
+- **The printed `DiT` time can be too low on AMD.** In runs with chunked attention it came out about one step short, so these tables use `sample_ms` from the log instead.
+- **Not compared:** upstream publishes `16.82 MP` H3-Image numbers only for INT8 and NVFP4 on an RTX PRO 6000. NVFP4 doesn't run on this card and INT8 wasn't tested, so the stills table has no upstream column.
 
 ---
 
