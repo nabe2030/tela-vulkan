@@ -67,8 +67,7 @@ struct Args {
   int fc2_s_stride;
 };
 
-using v8f = float __attribute__((ext_vector_type(8)));
-using v8bf = __bf16 __attribute__((ext_vector_type(8)));
+using tela_hip::wmma::v8f;
 using v4u = unsigned __attribute__((ext_vector_type(4)));
 using v2u = unsigned __attribute__((ext_vector_type(2)));
 
@@ -90,7 +89,7 @@ __device__ __forceinline__ __half2 div1024(std::int32_t lo, std::int32_t hi) {
 // One register stage: step kt + 1 is loaded while step kt computes.
 template <bool Dual, int Group>
 __device__ __forceinline__ void run_mainloop(std::uint8_t* smem, const Args& a, int bm, int bn, v8f (&acc)[2][4]) {
-  using tela_hip::wmma::v2i;
+  using tela_hip::wmma::I8Frag;
   using tela_hip::wmma::v8i;
   constexpr int steps_per_group = Group / k_step;
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
@@ -176,17 +175,21 @@ __device__ __forceinline__ void run_mainloop(std::uint8_t* smem, const Args& a, 
     const std::int8_t* bt = bs + buf * k_b_bytes + lrow * k_ld + lk;
 #pragma unroll
     for (int s = 0; s < k_step / 16; ++s) {
-      v2i fa[2], fb[4];
+      I8Frag fa[2], fb[4];
 #pragma unroll
-      for (int mi = 0; mi < 2; ++mi) fa[mi] = tela_hip::wmma::lds_v2i(at + mi * 16 * k_ld + s * 16);
+      for (int mi = 0; mi < 2; ++mi) fa[mi] = tela_hip::wmma::load_i8(at + mi * 16 * k_ld + s * 16, lk);
 #pragma unroll
-      for (int ni = 0; ni < 4; ++ni) fb[ni] = tela_hip::wmma::lds_v2i(bt + tile_row<Dual>(wn, ni) * k_ld + s * 16);
+      for (int ni = 0; ni < 4; ++ni) fb[ni] = tela_hip::wmma::load_i8(bt + tile_row<Dual>(wn, ni) * k_ld + s * 16, lk);
 #pragma unroll
       for (int ni = 0; ni < 4; ++ni)
 #pragma unroll
         for (int mi = 0; mi < 2; ++mi) d[mi][ni] = tela_hip::wmma::mma_s8(fa[mi], fb[ni], d[mi][ni]);
     }
     if (kt % steps_per_group == steps_per_group - 1) {
+#pragma unroll
+      for (int mi = 0; mi < 2; ++mi)
+#pragma unroll
+        for (int ni = 0; ni < 4; ++ni) d[mi][ni] = tela_hip::wmma::rows(d[mi][ni]);
       const int slot = (kt / steps_per_group) & 1;
       __half2 sx[2][4];
 #pragma unroll
@@ -228,6 +231,10 @@ __device__ __forceinline__ void add_low_rank(const Args& a, int bm, int bn, v8f 
   const int wm = warp >> 2, wn = warp & 3;
   const int lrow = lane & 15, lk = (lane >> 4) * 8;
   const int n_half = a.N >> 1;
+#pragma unroll
+  for (int mi = 0; mi < 2; ++mi)
+#pragma unroll
+    for (int ni = 0; ni < 4; ++ni) acc[mi][ni] = tela_hip::wmma::from_rows(acc[mi][ni]);
   for (int t = 0; t < a.low_rank_count; ++t) {
     const LowRank lr = a.low_rank[t];
     const __nv_bfloat16* t_row[2];
@@ -247,24 +254,28 @@ __device__ __forceinline__ void add_low_rank(const Args& a, int bm, int bn, v8f 
     }
     for (int k0 = 0; k0 < lr.rank; k0 += 16) {
       const int k = k0 + lk;  // rank % 8 == 0: a lane's 8 entries are all in or all out
-      v8bf fa[2], fb[4];
+      tela_hip::wmma::Bf16Frag fa[2], fb[4];
 #pragma unroll
       for (int mi = 0; mi < 2; ++mi) {
         const uint4 v = (t_ok[mi] && k < lr.rank) ? __ldg(reinterpret_cast<const uint4*>(t_row[mi] + k)) : make_uint4(0, 0, 0, 0);
-        __builtin_memcpy(&fa[mi], &v, sizeof v);
+        fa[mi] = tela_hip::wmma::bf16_from_half(v, 2 * lk);
       }
 #pragma unroll
       for (int ni = 0; ni < 4; ++ni) {
         const uint4 v = (u_ok[ni] && k < lr.rank) ? __ldg(reinterpret_cast<const uint4*>(u_row[ni] + k)) : make_uint4(0, 0, 0, 0);
-        __builtin_memcpy(&fb[ni], &v, sizeof v);
+        fb[ni] = tela_hip::wmma::bf16_from_half(v, 2 * lk);
       }
 #pragma unroll
       for (int mi = 0; mi < 2; ++mi)
 #pragma unroll
         for (int ni = 0; ni < 4; ++ni)
-          acc[mi][ni] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(fa[mi], fb[ni], acc[mi][ni]);
+          acc[mi][ni] = tela_hip::wmma::mma_bf16(fa[mi], fb[ni], acc[mi][ni]);
     }
   }
+#pragma unroll
+  for (int mi = 0; mi < 2; ++mi)
+#pragma unroll
+    for (int ni = 0; ni < 4; ++ni) acc[mi][ni] = tela_hip::wmma::rows(acc[mi][ni]);
 }
 
 // SwiGLU of the wave's 32 rows x 32 columns: out[mi][c][v] for column tile c (0, 1), rows 8 * (lane / 16) + v.
@@ -324,13 +335,11 @@ __device__ __forceinline__ void quantize_epilogue(std::uint8_t* smem, const Args
 #pragma unroll 4
   for (int k0 = 0; k0 < 256; k0 += 16) {
     const __nv_bfloat16* sx = k0 < 128 ? s0 : s1;
-    v8bf fx, fl;
     const uint4 xv = *reinterpret_cast<const uint4*>(sx + swz_bf16_128(x_row, (k0 & 127) + lk));
     const uint4 lv = __ldg(reinterpret_cast<const uint4*>(l_row + k0));
-    __builtin_memcpy(&fx, &xv, sizeof xv);
-    __builtin_memcpy(&fl, &lv, sizeof lv);
-    t = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(fx, fl, t);
+    t = tela_hip::wmma::mma_bf16(tela_hip::wmma::bf16_from_half(xv, 2 * lk), tela_hip::wmma::bf16_from_half(lv, 2 * lk), t);
   }
+  t = tela_hip::wmma::rows(t);
   // One rows x 32 slice per column group, in the layout of epilogue_lora_down_r32: each element is written once
   // and reduce_lora_t_r32 sums the slices in a fixed order.
   float* part = a.fc2_lora_t_f32 + std::size_t(bn_grp >> 8) * std::size_t(a.M) * k_rank + nt * 16 + lrow;

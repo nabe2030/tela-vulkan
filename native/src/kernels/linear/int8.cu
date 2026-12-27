@@ -1128,8 +1128,8 @@ __device__ __forceinline__ void lds_barrier() {
 // kernel's bytewise tail path costs enough registers to spill the accumulators, so it is a separate instantiation.
 template <Int8Epi E, bool Full, bool Branched = false>
 __global__ void __launch_bounds__(i8_threads) int8_gemm_kernel(Int8GemmArgs p) {
-  using tela_hip::wmma::v2i;
-  using tela_hip::wmma::v8i;
+  namespace wmma = tela_hip::wmma;
+  using wmma::v8i;
   constexpr int nb = E == Int8Epi::swiglu ? 2 : 1;
   constexpr int bn = i8_brows / nb;  // output columns per tile
   constexpr int wcols = bn / 4;  // output columns per wave
@@ -1234,25 +1234,32 @@ __global__ void __launch_bounds__(i8_threads) int8_gemm_kernel(Int8GemmArgs p) {
     const std::int8_t* bt = bs(buf) + (wn * wcols + lrow) * i8_ld + lk;
 #pragma unroll
     for (int s = 0; s < i8_bk / 16; ++s) {
-      v2i fa[mi_n], fb[nb][ns];
+      wmma::I8Frag fa[mi_n], fb[nb][ns];
 #pragma unroll
-      for (int mi = 0; mi < mi_n; ++mi) fa[mi] = tela_hip::wmma::lds_v2i(at + mi * 16 * i8_ld + s * 16);
+      for (int mi = 0; mi < mi_n; ++mi) fa[mi] = wmma::load_i8(at + mi * 16 * i8_ld + s * 16, lk);
 #pragma unroll
       for (int b = 0; b < nb; ++b)
 #pragma unroll
-        for (int ni = 0; ni < ns; ++ni) fb[b][ni] = tela_hip::wmma::lds_v2i(bt + (b * bn + ni * 16) * i8_ld + s * 16);
+        for (int ni = 0; ni < ns; ++ni) fb[b][ni] = wmma::load_i8(bt + (b * bn + ni * 16) * i8_ld + s * 16, lk);
 #pragma unroll
       for (int b = 0; b < nb; ++b)
 #pragma unroll
         for (int ni = 0; ni < ns; ++ni)
 #pragma unroll
-          for (int mi = 0; mi < mi_n; ++mi) acc[b][mi][ni] = tela_hip::wmma::mma_s8(fa[mi], fb[b][ni], acc[b][mi][ni]);
+          for (int mi = 0; mi < mi_n; ++mi) acc[b][mi][ni] = wmma::mma_s8(fa[mi], fb[b][ni], acc[b][mi][ni]);
     }
     // Keeps the smem stores after the WMMAs: hoisted above them, their wait on the loads stalls the K step.
     __builtin_amdgcn_sched_barrier(0);
     if (more) store_tile(buf ^ 1);  // the other buffer: its last readers finished before the previous barrier
     lds_barrier();
   }
+
+#pragma unroll
+  for (int b = 0; b < nb; ++b)
+#pragma unroll
+    for (int mi = 0; mi < mi_n; ++mi)
+#pragma unroll
+      for (int ni = 0; ni < ns; ++ni) acc[b][mi][ni] = wmma::rows(acc[b][mi][ni]);
 
   // Epilogue, per wave in passes of 32 columns: the lane's values (column lane%16, rows 8*(lane/16) + v of each
   // 16 x 16 tile) are rounded to bf16 into the wave's 64 x 32 smem tile, which is then written out as 16-byte row

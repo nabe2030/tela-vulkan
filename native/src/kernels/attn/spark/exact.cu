@@ -441,16 +441,17 @@ namespace wm = tela_hip::wmma;
 __device__ __forceinline__ int chunk_key(int r) { return 8 * ((r >> 1) & 1) + 2 * (r >> 2) + (r & 1); }
 
 struct Wave {
-  wm::v2i q[head_dim / 16];  // B fragments of this wave's queries, one per 16-byte d step
+  wm::I8Frag q[head_dim / 16];  // B fragments of this wave's queries, one per 16-byte d step
   float qs, m = k_neg, c = k_neg, l = 0.f;
   float o[head_dim / 16][8] = {};  // O^T: d = 16 dt + 8 (lane / 16) + v
 };
 
 __device__ __forceinline__ void load_wave(const ExactParams& pm, int h, int q_row0, int lane, Wave& w) {
   const int r = min(q_row0 + (lane & 15), pm.rows - 1);
-  const std::int8_t* src = pm.q + (std::size_t(h) * pm.rows + r) * head_dim + 8 * (lane >> 4);
+  const int half = 8 * (lane >> 4);
+  const std::int8_t* src = pm.q + (std::size_t(h) * pm.rows + r) * head_dim + half;
 #pragma unroll
-  for (int ds = 0; ds < head_dim / 16; ++ds) w.q[ds] = *reinterpret_cast<const wm::v2i*>(src + 16 * ds);
+  for (int ds = 0; ds < head_dim / 16; ++ds) w.q[ds] = wm::load_i8(src + 16 * ds, half);
   w.qs = pm.q_scale[std::size_t(h) * pm.rows + r] * k_scale_log2;
 }
 
@@ -467,7 +468,8 @@ __device__ __forceinline__ void wave_tile(uint32_t kt, const float2* pairs, int 
     wm::v8i s = {};
 #pragma unroll
     for (int ds = 0; ds < head_dim / 16; ++ds)
-      s = wm::mma_s8(wm::lds_v2i(kt + ptx::swizzle_xor8(16 * kb + chunk_key(row), ds, k_row) + half), w.q[ds], s);
+      s = wm::mma_s8(wm::load_i8(kt + ptx::swizzle_xor8(16 * kb + chunk_key(row), ds, k_row) + half, half), w.q[ds], s);
+    s = wm::rows(s);
 #pragma unroll
     for (int v = 0; v < 8; v += 2) {
       const int c0 = 16 * kb + chunk_key(half + v);
@@ -520,11 +522,15 @@ __device__ __forceinline__ void wave_tile(uint32_t kt, const float2* pairs, int 
   w.l = fmaf(w.l, alpha, __int2float_rn(std::int32_t(li)));
 
   const uint32_t vt = kt + tile_bytes;
+  wm::I8Frag pf[tile / 16];
+#pragma unroll
+  for (int kb = 0; kb < tile / 16; ++kb) pf[kb] = wm::i8_from_half(p[kb], half);
 #pragma unroll
   for (int dt = 0; dt < head_dim / 16; ++dt) {
     wm::v8i acc = {};
 #pragma unroll
-    for (int kb = 0; kb < tile / 16; ++kb) acc = wm::mma_s8u8(wm::lds_v2i(vt + ptx::swizzle64(16 * dt + row, kb) + half), p[kb], acc);
+    for (int kb = 0; kb < tile / 16; ++kb) acc = wm::mma_s8u8(wm::load_i8(vt + ptx::swizzle64(16 * dt + row, kb) + half, half), pf[kb], acc);
+    acc = wm::rows(acc);
 #pragma unroll
     for (int v = 0; v < 8; ++v) w.o[dt][v] = fmaf(w.o[dt][v], alpha, __int2float_rn(acc[v]));
   }

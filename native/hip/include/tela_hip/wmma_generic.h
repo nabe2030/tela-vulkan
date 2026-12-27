@@ -1,0 +1,101 @@
+#pragma once
+// tela-rocm (new file): the interface in wmma.h without matrix instructions, for GPU families that have no file of their
+// own. It works on any wave32 GPU and is much slower than a family file. Fragments and D use the layout of
+// wmma_gfx12.h: a lane holds its own half row, and D is always in the canonical order.
+//
+// Integer results are exact. Float sums use one fmaf per K in ascending order, so their last bits can differ from the
+// matrix instructions'.
+
+namespace tela_hip::wmma {
+
+typedef v2i I8Frag;
+typedef int F16Frag __attribute__((ext_vector_type(4)));   // 8 fp16 as pairs
+typedef int Bf16Frag __attribute__((ext_vector_type(4)));  // 8 bf16 as pairs
+
+__device__ __forceinline__ I8Frag load_i8(const void* p, int /*half*/) { return *static_cast<const v2i*>(p); }
+__device__ __forceinline__ I8Frag load_i8(std::uint32_t addr, int /*half*/) {
+  return *static_cast<const v2i*>(tela_hip_shared_ptr(addr));
+}
+__device__ __forceinline__ F16Frag load_f16(const void* p, int /*half*/) { return *static_cast<const F16Frag*>(p); }
+
+__device__ __forceinline__ I8Frag i8_from_half(v2i v, int /*half*/) { return v; }
+__device__ __forceinline__ Bf16Frag bf16_from_half(uint4 v, int /*half*/) {
+  return Bf16Frag{int(v.x), int(v.y), int(v.z), int(v.w)};
+}
+
+namespace generic {
+
+template <bool is_signed>
+__device__ __forceinline__ int byte_at(int x, int i) {
+  return is_signed ? int(static_cast<signed char>(x >> (8 * i))) : int((unsigned(x) >> (8 * i)) & 0xFFu);
+}
+template <bool a_signed, bool b_signed>
+struct AddI8 {
+  __device__ __forceinline__ int operator()(int a, int b, int d) const {
+#if defined(__GFX11__) || defined(__GFX12__)
+    return __builtin_amdgcn_sudot4(a_signed, a, b_signed, b, d, false);
+#elif defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || defined(__gfx1034__)
+    // Signed x signed only: u = (u - 128) + 128 for an unsigned operand.
+    if (a_signed && b_signed) return __builtin_amdgcn_sdot4(a, b, d, false);
+    const int s = a_signed ? a : b, u = a_signed ? b : a;
+    return __builtin_amdgcn_sdot4(s, u ^ int(0x80808080u), d, false) +
+           int(unsigned(__builtin_amdgcn_sdot4(s, 0x01010101, 0, false)) << 7);
+#endif
+    unsigned sum = unsigned(d);  // unsigned: the sums wrap
+#pragma unroll
+    for (int i = 0; i < 4; ++i) sum += unsigned(byte_at<a_signed>(a, i) * byte_at<b_signed>(b, i));
+    return int(sum);
+  }
+};
+struct AddF16 {
+  __device__ __forceinline__ float operator()(int a, int b, float d) const {
+    __half2 x, y;
+    __builtin_memcpy(&x, &a, sizeof x);
+    __builtin_memcpy(&y, &b, sizeof y);
+    return fmaf(__high2float(x), __high2float(y), fmaf(__low2float(x), __low2float(y), d));
+  }
+};
+struct AddBf16 {
+  __device__ __forceinline__ float operator()(int a, int b, float d) const {
+    d = fmaf(__int_as_float(int(unsigned(a) << 16)), __int_as_float(int(unsigned(b) << 16)), d);
+    return fmaf(__int_as_float(int(unsigned(a) & 0xFFFF0000u)), __int_as_float(int(unsigned(b) & 0xFFFF0000u)), d);
+  }
+};
+
+// Lane l gathers its whole column of B, then the 8 rows of A its D elements need. K [0, 8) of row r is in lane r and
+// K [8, 16) in lane r + 16.
+template <int words, class Add, class Frag, class Acc>
+__device__ __forceinline__ Acc mma(Frag a, Frag b, Acc d) {
+  const int upper = int(__lane_id()) >> 4;
+  int lo[words], hi[words];
+#pragma unroll
+  for (int w = 0; w < words; ++w) {
+    const int other = __shfl_xor_sync(0xffffffffu, int(b[w]), 16);
+    lo[w] = upper ? other : b[w];
+    hi[w] = upper ? b[w] : other;
+  }
+#pragma unroll
+  for (int v = 0; v < 8; ++v) {
+    const int row = 8 * upper + v;
+#pragma unroll
+    for (int w = 0; w < words; ++w) d[v] = Add{}(__shfl_sync(0xffffffffu, int(a[w]), row), lo[w], d[v]);
+#pragma unroll
+    for (int w = 0; w < words; ++w) d[v] = Add{}(__shfl_sync(0xffffffffu, int(a[w]), row + 16), hi[w], d[v]);
+  }
+  return d;
+}
+
+}  // namespace generic
+
+__device__ __forceinline__ v8i mma_s8(I8Frag a, I8Frag b, v8i d) { return generic::mma<2, generic::AddI8<true, true>>(a, b, d); }
+__device__ __forceinline__ v8i mma_s8u8(I8Frag a, I8Frag b, v8i d) { return generic::mma<2, generic::AddI8<true, false>>(a, b, d); }
+__device__ __forceinline__ v8i mma_u8s8(I8Frag a, I8Frag b, v8i d) { return generic::mma<2, generic::AddI8<false, true>>(a, b, d); }
+__device__ __forceinline__ v8f mma_f16(F16Frag a, F16Frag b, v8f d) { return generic::mma<4, generic::AddF16>(a, b, d); }
+__device__ __forceinline__ v8f mma_bf16(Bf16Frag a, Bf16Frag b, v8f d) { return generic::mma<4, generic::AddBf16>(a, b, d); }
+
+template <class Acc>
+__device__ __forceinline__ Acc rows(Acc d) { return d; }
+template <class Acc>
+__device__ __forceinline__ Acc from_rows(Acc d) { return d; }
+
+}  // namespace tela_hip::wmma

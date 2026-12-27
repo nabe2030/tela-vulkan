@@ -635,9 +635,9 @@ attend_dec_wmma(const __nv_bfloat16* __restrict__ qkv, const float2* __restrict_
   }
   __syncthreads();
   const std::uint32_t smem_base = ptx::to_smem(kv_smem);
-  wm::v2i q[kSteps];
+  wm::I8Frag q[kSteps];
 #pragma unroll
-  for (int ds = 0; ds < kSteps; ++ds) q[ds] = wm::lds_v2i(smem_base + ptx::swizzle64(warp * 16 + row, ds) + half);
+  for (int ds = 0; ds < kSteps; ++ds) q[ds] = wm::load_i8(smem_base + ptx::swizzle64(warp * 16 + row, ds) + half, half);
   const float q_sc = vs_smem[0][warp * 16 + row];  // read before load_stage reuses vs_smem for V scales
   const int r_seg = q_row0 + row;
   __syncthreads();
@@ -672,7 +672,8 @@ attend_dec_wmma(const __nv_bfloat16* __restrict__ qkv, const float2* __restrict_
       wm::v8i is = {};
 #pragma unroll
       for (int ds = 0; ds < kSteps; ++ds)
-        is = wm::mma_s8(wm::lds_v2i(k_smem + ptx::swizzle64(16 * kb + chunk_key(row), ds) + half), q[ds], is);
+        is = wm::mma_s8(wm::load_i8(k_smem + ptx::swizzle64(16 * kb + chunk_key(row), ds) + half, half), q[ds], is);
+      is = wm::rows(is);
 #pragma unroll
       for (int v = 0; v < 8; ++v) {
         s[kb][v] = float(is[v]) * sc;
@@ -717,12 +718,16 @@ attend_dec_wmma(const __nv_bfloat16* __restrict__ qkv, const float2* __restrict_
                              half ? own[1] : other[1]};
 #pragma unroll
     for (int j = 0; j < 4; ++j) l[j] += float(sum[j]);
+    wm::I8Frag pf[k_attn_tile / 16];
+#pragma unroll
+    for (int kb = 0; kb < k_attn_tile / 16; ++kb) pf[kb] = wm::i8_from_half(p[kb], half);
 #pragma unroll
     for (int dt = 0; dt < kSteps; ++dt) {
       wm::v8i io = {};
 #pragma unroll
       for (int kb = 0; kb < k_attn_tile / 16; ++kb)
-        io = wm::mma_s8u8(wm::lds_v2i(v_smem + ptx::swizzle64(16 * dt + row, kb) + half), p[kb], io);
+        io = wm::mma_s8u8(wm::load_i8(v_smem + ptx::swizzle64(16 * dt + row, kb) + half, half), pf[kb], io);
+      io = wm::rows(io);
       const float4 u0 = *reinterpret_cast<const float4*>(&vs_smem[stage][16 * dt + half]);
       const float4 u1 = *reinterpret_cast<const float4*>(&vs_smem[stage][16 * dt + half + 4]);
       const float vs[8] = {u0.x, u0.y, u0.z, u0.w, u1.x, u1.y, u1.z, u1.w};

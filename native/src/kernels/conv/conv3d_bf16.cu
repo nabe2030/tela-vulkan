@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdint>
 #if defined(TELA_HIP)  // tela-rocm: std::conditional_t for the WMMA kernel's load chunks
+#include "tela_hip/wmma.h"
 #include <type_traits>
 #endif
 
@@ -428,8 +429,7 @@ __global__ void __launch_bounds__(WarpsM* WarpsN * 32, MinBlocks)
 // different order than mma.sync, then bias, residual and bf16 rounding as the CUDA epilogue does.
 namespace wmma_conv {
 
-using v8f = float __attribute__((ext_vector_type(8)));
-using v8bf = __bf16 __attribute__((ext_vector_type(8)));
+using tela_hip::wmma::v8f;
 // Native vectors for the staged loads: HIP's uint2 / uint4 wrap a union, which clang spills to scratch.
 using u32x2 = unsigned __attribute__((ext_vector_type(2)));
 using u32x4 = unsigned __attribute__((ext_vector_type(4)));
@@ -555,26 +555,31 @@ __global__ void __launch_bounds__(k_threads) kernel(Conv3dParams p, Geo g) {
     const __nv_bfloat16* b = a + k_tile * ld;
 #pragma unroll
     for (int s = 0; s < KC; s += 16) {
-      v8bf fa[2], fb[2];
+      tela_hip::wmma::Bf16Frag fa[2], fb[2];
 #pragma unroll
       for (int mi = 0; mi < 2; ++mi) {
         const uint4 v = *reinterpret_cast<const uint4*>(a + (wm * 32 + mi * 16 + lrow) * ld + s + lk);
-        __builtin_memcpy(&fa[mi], &v, sizeof v);
+        fa[mi] = tela_hip::wmma::bf16_from_half(v, 2 * lk);
       }
 #pragma unroll
       for (int ni = 0; ni < 2; ++ni) {
         const uint4 v = *reinterpret_cast<const uint4*>(b + (wn * 32 + ni * 16 + lrow) * ld + s + lk);
-        __builtin_memcpy(&fb[ni], &v, sizeof v);
+        fb[ni] = tela_hip::wmma::bf16_from_half(v, 2 * lk);
       }
 #pragma unroll
       for (int mi = 0; mi < 2; ++mi)
 #pragma unroll
         for (int ni = 0; ni < 2; ++ni)
-          acc[mi][ni] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(fa[mi], fb[ni], acc[mi][ni]);
+          acc[mi][ni] = tela_hip::wmma::mma_bf16(fa[mi], fb[ni], acc[mi][ni]);
     }
     if (more) store((k + 1) & 1);
     __syncthreads();
   }
+
+#pragma unroll
+  for (int mi = 0; mi < 2; ++mi)
+#pragma unroll
+    for (int ni = 0; ni < 2; ++ni) acc[mi][ni] = tela_hip::wmma::rows(acc[mi][ni]);
 
   // Epilogue: each wave stages its 32 x 32 tile (+ bias) in smem, then each lane writes 8-channel rows.
   float* tile = reinterpret_cast<float*>(smem_raw) + wave * 32 * k_epi_ld;

@@ -1,7 +1,7 @@
 # tela-rocm: ROCm/HIP backend
 
 This fork adds an AMD ROCm/HIP backend to [sfumato-ai/tela](https://github.com/sfumato-ai/tela).
-The target is **RDNA4 (gfx1201, Radeon RX 9070 series) on Windows** with ROCm.
+It targets AMD Radeon GPUs on Windows with ROCm. It is tuned for and tested on **RDNA4 (gfx1201, Radeon RX 9070 series)**. The kernels also compile for RDNA2 and RDNA3 GPUs, where they have not been run: see [Adding a GPU family](#adding-a-gpu-family).
 The CUDA build is unchanged: every HIP difference is either in `native/hip/` or behind `#if defined(TELA_HIP)`.
 
 ## Build (Windows)
@@ -21,6 +21,17 @@ tar -xzf rocm-10.2.tar.gz -C C:\rocm-10.2
 set HIP_PATH=C:\rocm-10.2\
 native\hip\build.cmd
 ```
+
+For another GPU, download the archive of its family and name the GPU's target in the build:
+
+| GPU | Archive name contains | Build command |
+|---|---|---|
+| RX 9000 series | `gfx120X-all` | `native\hip\build.cmd` for gfx1201, or add `-DCMAKE_HIP_ARCHITECTURES=gfx1200` |
+| RX 7000 series | `gfx110X-all` | `native\hip\build.cmd -DCMAKE_HIP_ARCHITECTURES=gfx1100` |
+| Ryzen AI Max | `gfx1151` | `native\hip\build.cmd -DCMAKE_HIP_ARCHITECTURES=gfx1151` |
+| RX 6000 series | `gfx103X-all` | `native\hip\build.cmd -DCMAKE_HIP_ARCHITECTURES=gfx1030` |
+
+Smaller cards of a series have their own target, such as gfx1101 or gfx1032. Only the first row's gfx1201 build has been linked and run.
 
 The script configures `native\build\hip` with Ninja and ROCm's clang, then builds `tela.exe` and the tests.
 
@@ -71,6 +82,25 @@ inside hipBLASLt/hipBLAS are not counted (the header's `kernel_s` against `wall_
 `tela_hip/runtime.h` makes the GPU report compute capability **8.6**. tela's existing feature gates then select the RTX 3090 code paths: INT8 Sage attention, no FP8, no NVFP4. It also keeps `__fadd_rn`, `__fsub_rn` and `__fmul_rn` from being contracted into FMAs, as nvcc does; tela uses them to pin FP32 rounding order (the MoE combine's scatter path is bit-exact only with them).
 It also reports the per-SM shared memory as the 64 KB per-workgroup limit. An RDNA WGP has 128 KB, but tela sizes single-CTA kernel shapes from the per-SM figure.
 
+### Adding a GPU family
+
+The matrix instructions differ between AMD GPU families, in how operands and results are spread over a wave. The kernels do not call them directly. They use the interface in `include/tela_hip/wmma.h`, and one file per family implements it. A family without its own file gets a general version that uses no matrix instructions. It is much slower, and the build prints a warning. On an RX 9070 it takes 1530 s instead of 147 s for a 736x1312, 73-frame video, and 428 s instead of 67 s for a 16 MP still. Its fp32 sums round differently, so pictures differ in small details from the tuned version's.
+
+| Family | File | State |
+|---|---|---|
+| RDNA4: gfx1201 | `wmma_gfx12.h` | tested on an RX 9070 |
+| RDNA4: gfx1200 | `wmma_gfx12.h` | same instructions, untested |
+| Any other | `wmma_generic.h` | general version with a build warning; checked on an RX 9070, not run on other GPUs |
+
+To build the general version for a supported GPU, pass `-DTELA_HIP_WMMA_GENERIC=ON` to `build.cmd`. To add a tuned family:
+
+1. Write `wmma_<family>.h` with the types and functions that the comment in `wmma.h` lists, and include it at the end of `wmma.h` for that family's targets. If the family keeps sums in another order, leave them in that order while adding and reorder them in `rows`, which each kernel calls after its last addition.
+2. Build with `native\hip\build.cmd -DCMAKE_HIP_ARCHITECTURES=<target>`.
+3. Run `ctest -R hip_wmma` first. `tests/l0/wmma.cu` checks every function of the interface on small matrices, so a wrong layout shows there and not as a broken picture. `hip_wmma_generic` is the same test on the general version.
+4. Run the full `cpu` and `l0` suites on the new GPU.
+
+The output on gfx1201 must stay the same. `attn/dense.cu` also uses the lane-broadcast instructions `row_share`, `row_xmask` and `permlane16` outside this interface; check those on a new family too. Memory size needs no code here: tela plans it at run time.
+
 ## Status
 
 - **ROCm 10.2 (December 2026):** the port now needs ROCm 10.2.0 (clang 24) or later and no longer builds with HIP SDK 7.2. `hip.cmake` applies two compiler settings.
@@ -92,7 +122,7 @@ It also reports the per-SM shared memory as the 64 KB per-workgroup limit. An RD
 - **Upstream v0.5.25 merge (December 2026):** the fork now tracks upstream `main` at v0.5.25: the h3 → tela rename, the shared `mma.cuh` PTX wrappers, and the new SeedVR2, RelayVSR, Ideogram 4, Wan VAE and latent-upscaler models. `hip.cmake` builds every new library and their `cpu` and `l0` tests. The HIP sources pass a clang syntax check for gfx1201 against ROCm headers, and the CUDA sources against CUDA 12.8 headers for sm_75 and sm_86. The merge now builds with the HIP SDK 7.2 and runs its `cpu` and `l0` tests on the RX 9070 (see the PR for the current counts); the timings below predate it. Still open: `seedvr2_color_fix` misses its 2e-3 bound by 2.5e-4 where two Lab values tie below FP32 resolution; see [Known test failure](#known-test-failure-seedvr2_color_fix). `seedvr2_vae`'s encoder was intermittently not bit-reproducible; the WMMA `conv3d_bf16` below fixed that.
 - **Step 1 (this branch):** everything builds for gfx1201 and the CLI runs on the RX 9070. Kernels run through the PTX emulation, so results should match but the code is slow. The `l0` parity tests are the oracle: all 14 that need no extra data pass on the RX 9070, and 5 skip without `H3_DATA` or model files.
 - **tela studio:** a browser page for hand-driven renders (`tela studio`, see [`docs/studio.md`](../../docs/studio.md)).
-- **Native WMMA (in progress):** these kernels run on `v_wmma_i32_16x16x16_iu8` (`tela_hip/wmma.h`):
+- **Native WMMA (in progress):** these kernels run on `v_wmma_i32_16x16x16_iu8` (`tela_hip/wmma.h`, implemented in `wmma_gfx12.h`):
   - the W4A8 GEMMs: plain, gate, SwiGLU and the fused group-256 SwiGLU + int8 quantize (`w4a8_wmma.cuh`, see below);
   - the INT8 GEMM that replaces CUTLASS (`int8.cu`, the video VAE's linear layers): 128 x 256 tiles with double-buffered LDS, 245 VGPRs and no spills. A second instantiation handles K that is not a multiple of 64. In a second pass:
     - The epilogue rounds each wave's results to bf16 in the LDS the K loop has freed and writes them out as 16-byte row chunks, instead of 2-byte stores with a row-scale load each. The gate epilogue reads h and its table in the same chunks.
