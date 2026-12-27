@@ -1,19 +1,31 @@
 # tela-rocm: ROCm/HIP backend
 
 This fork adds an AMD ROCm/HIP backend to [sfumato-ai/tela](https://github.com/sfumato-ai/tela).
-The target is **RDNA4 (gfx1201, Radeon RX 9070 series) on Windows** with the AMD HIP SDK.
+The target is **RDNA4 (gfx1201, Radeon RX 9070 series) on Windows** with ROCm.
 The CUDA build is unchanged: every HIP difference is either in `native/hip/` or behind `#if defined(TELA_HIP)`.
 
 ## Build (Windows)
 
 You need:
-- the AMD HIP SDK 7.2 for Windows, which sets `HIP_PATH`;
+- ROCm 10.2 for Windows;
 - Visual Studio 2022 Build Tools with the C++ workload;
 - CMake 3.28 or later.
 
+ROCm 10.2 comes as an archive without an installer. The download is 2.8 GB and unpacks to 11 GB. Set `HIP_PATH` to the
+folder you unpack it into:
+
 ```bat
-native\hip\build.cmd            :: configures build\hip with Ninja + ROCm clang, builds tela.exe and the tests
+mkdir C:\rocm-10.2
+curl -L -o rocm-10.2.tar.gz https://stable.repo.amd.com/rocm/core/tarball/therock-dist-windows-gfx120X-all-10.2.0.tar.gz
+tar -xzf rocm-10.2.tar.gz -C C:\rocm-10.2
+set HIP_PATH=C:\rocm-10.2\
+native\hip\build.cmd
 ```
+
+The script configures `native\build\hip` with Ninja and ROCm's clang, then builds `tela.exe` and the tests.
+
+HIP SDK 7.2 is no longer supported. Its installer sets `HIP_PATH` for the whole system, so if you still have it, set
+`HIP_PATH` to the 10.2 folder in every new console.
 
 ## Run
 
@@ -21,7 +33,7 @@ A system with an AMD iGPU lists it as HIP device 0. Point tela at the discrete c
 
 ```bat
 set HIP_VISIBLE_DEVICES=1
-set PATH=%HIP_PATH%bin;%PATH%
+set PATH=%HIP_PATH%\bin;%PATH%
 native\build\hip\tela.exe doctor
 ```
 
@@ -61,11 +73,10 @@ It also reports the per-SM shared memory as the 64 KB per-workgroup limit. An RD
 
 ## Status
 
-- **ROCm 10.2 (in progress, December 2026):** the port builds and runs with ROCm 10.2.0 (clang 24), and `hip.cmake` applies two compiler settings from clang 24 on. HIP SDK 7.2 is still the documented setup and its build is unchanged.
-  - `-fno-slp-vectorize` for `flash.cu`. The SLP vectorizer made its emulated attention spill up to 2,875 registers, which doubled the time to encode a video prompt and to decode a 16 MP still. Without it, on the canonical `crush` scene the prompt takes 6.5 s instead of 25.8 s and the render 148.4 s instead of 169.9 s. HIP SDK 7.2 takes 159.9 s. The results are identical with and without it.
-  - The setting stays limited to that file. With clang 21, turning the vectorizer off for `dense.cu` makes its `mma_int8_f16` kernel give different results from run to run. The cause is not known.
+- **ROCm 10.2 (December 2026):** the port now needs ROCm 10.2.0 (clang 24) or later and no longer builds with HIP SDK 7.2. `hip.cmake` applies two compiler settings.
+  - `-fno-slp-vectorize` for `flash.cu`. The SLP vectorizer made its emulated attention spill up to 2,875 registers, which doubled the time to encode a video prompt and to decode a 16 MP still. Without it, on the canonical `crush` scene the prompt takes 6.5 s instead of 25.8 s and the render 148.4 s instead of 169.9 s. HIP SDK 7.2 took 159.9 s. The results are identical with and without it.
   - `-ffp-contract=on` for Spark's reblock files, so the fused and separate paths round the same way. `kernels_attn_reblock_large` failed without it. No slowdown was measured.
-  - `kernels_linear_bf16` has a second gfx1201 bit lock for hipBLASLt 1.5, which rounds about 0.05 % of the values differently from the 1.2 in HIP SDK 7.2. The error against FP64 is the same on both versions.
+  - The gfx1201 bit lock of `kernels_linear_bf16` is now the one for hipBLASLt 1.5, which rounds about 0.05 % of the values differently from version 1.2 in HIP SDK 7.2. The error against FP64 is the same on both versions.
 - **Same seed, two results for 16 MP stills:** the memory plan depends on how much VRAM is free at the start. On the RX 9070 it lands on `qkv_chunk=4096` or `qkv_chunk=0`, and the two round differently, so the picture differs slightly. The `[tela:perf]` line shows which plan ran. Runs with the same plan were identical.
 - **Upstream v0.6.1 merge (December 2026):** 21 commits past `1e3c35d`. The largest is the memory ledger (`core/admission.cpp`, `core/capacity.cpp`), which every GPU and host allocation now reserves from. On the RX 9070, H3 video, `--extend`, `tela decode` and SeedVR2 upscales are bit-identical to `v0.5.26-rocm.2`, with the same peak VRAM. HIP changes for this merge:
   - The HIP `Arena` reserves its 64 MiB pieces from the ledger.
