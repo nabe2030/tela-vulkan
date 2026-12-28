@@ -62,28 +62,38 @@ struct AddBf16 {
   }
 };
 
-// Lane l gathers its whole column of B, then the 8 rows of A its D elements need. K [0, 8) of row r is in lane r and
-// K [8, 16) in lane r + 16.
+// Adds row v of this lane's 8 rows of D. That row of A is in lane v of the lane's group of 8, which DPP8 reads without
+// the wait of a shuffle.
+template <int v, class Add, int n, class Acc>
+__device__ __forceinline__ void add_row(const int (&a)[n], const int (&b)[n], Acc& d) {
+#pragma unroll
+  for (int w = 0; w < n; ++w) d[v] = Add{}(int(__builtin_amdgcn_mov_dpp8(unsigned(a[w]), v * 011111111)), b[w], d[v]);
+}
+
+// Lane l gathers its whole column of B and one whole row of A, 8 (l / 16) + l % 8, so each group of 8 lanes has the 8 rows
+// of A that its D elements need. K [0, 8) of row or column r is in lane r and K [8, 16) in lane r + 16.
 template <int words, class Add, class Frag, class Acc>
 __device__ __forceinline__ Acc mma(Frag a, Frag b, Acc d) {
-  const int upper = int(__lane_id()) >> 4;
-  int lo[words], hi[words];
+  const int lane = int(__lane_id()), upper = lane >> 4, row = 8 * upper + (lane & 7);
+  int ra[2 * words], cb[2 * words];
 #pragma unroll
   for (int w = 0; w < words; ++w) {
+    ra[w] = __shfl_sync(0xffffffffu, int(a[w]), row);
+    ra[words + w] = __shfl_sync(0xffffffffu, int(a[w]), row + 16);
     const int other = __shfl_xor_sync(0xffffffffu, int(b[w]), 16);
-    lo[w] = upper ? other : b[w];
-    hi[w] = upper ? b[w] : other;
+    cb[w] = upper ? other : b[w];
+    cb[words + w] = upper ? b[w] : other;
   }
-#pragma unroll
-  for (int v = 0; v < 8; ++v) {
-    const int row = 8 * upper + v;
-#pragma unroll
-    for (int w = 0; w < words; ++w) d[v] = Add{}(__shfl_sync(0xffffffffu, int(a[w]), row), lo[w], d[v]);
-#pragma unroll
-    for (int w = 0; w < words; ++w) d[v] = Add{}(__shfl_sync(0xffffffffu, int(a[w]), row + 16), hi[w], d[v]);
-  }
+  add_row<0, Add>(ra, cb, d);
+  add_row<1, Add>(ra, cb, d);
+  add_row<2, Add>(ra, cb, d);
+  add_row<3, Add>(ra, cb, d);
+  add_row<4, Add>(ra, cb, d);
+  add_row<5, Add>(ra, cb, d);
+  add_row<6, Add>(ra, cb, d);
+  add_row<7, Add>(ra, cb, d);
   // Pins the sums here. The compiler otherwise moves them past the kernel's next stores, and every gathered row stays in
-  // a register until then, which spills. In the int8 layers that cost 4 to 5 times the time.
+  // a register until then, which spills.
   asm volatile("" : "+v"(d));
   return d;
 }
