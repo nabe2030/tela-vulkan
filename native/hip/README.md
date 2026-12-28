@@ -1,7 +1,7 @@
 # tela-rocm: ROCm/HIP backend
 
 This fork adds an AMD ROCm/HIP backend to [sfumato-ai/tela](https://github.com/sfumato-ai/tela).
-It targets AMD Radeon GPUs on Windows with ROCm. It is tuned for and tested on **RDNA4 (gfx1201, Radeon RX 9070 series)**. The kernels also compile for RDNA2 and RDNA3 GPUs, where they have not been run: see [Adding a GPU family](#adding-a-gpu-family).
+It targets AMD Radeon GPUs on Windows and Linux with ROCm. It is tuned for and tested on **RDNA4 (gfx1201, Radeon RX 9070 series)** under Windows. A contributor ran the tests on a Radeon 8060S (gfx1151) under Linux. The kernels also compile for RDNA2 and other RDNA3 GPUs, where they have not been run: see [Adding a GPU family](#adding-a-gpu-family).
 The CUDA build is unchanged: every HIP difference is either in `native/hip/` or behind `#if defined(TELA_HIP)`.
 
 ## Build (Windows)
@@ -31,7 +31,7 @@ For another GPU, download the archive of its family and name the GPU's target in
 | Ryzen AI Max | `gfx1151` | `native\hip\build.cmd -DCMAKE_HIP_ARCHITECTURES=gfx1151` |
 | RX 6000 series | `gfx103X-all` | `native\hip\build.cmd -DCMAKE_HIP_ARCHITECTURES=gfx1030` |
 
-Smaller cards of a series have their own target, such as gfx1101 or gfx1032. Only the first row's gfx1201 build has been linked and run.
+Smaller cards of a series have their own target, such as gfx1101 or gfx1032. On Windows, only the first row's gfx1201 build has been linked and run.
 
 The script configures `native\build\hip` with Ninja and ROCm's clang, then builds `tela.exe` and the tests.
 
@@ -60,6 +60,18 @@ ctest --test-dir build-hip -L l0 --output-on-failure
 ```
 
 The launch profiler (TELA_HIP_PROFILE) requires Windows.
+
+### Test results on Linux
+
+On a Radeon 8060S with ROCm 10.2.0, in a container limited to 26 GiB of memory, 108 of 109 CPU tests and 57 of 60 GPU tests pass. `engine_caps` is skipped without model files. Three tests fail:
+
+| Test | Reason |
+|---|---|
+| `host_budget_matrix` | It compares a total that ignores the container's memory limit with one that applies it. |
+| `core_io` | It sets a 1 MB memory budget. On an integrated GPU, device memory counts against that budget. |
+| `core_heap_alloc` | It makes allocations fail on purpose, and one in shared cleanup code ends the process. |
+
+`dit_graph_hash_mutates_every_field` took 322 s there, so allow more than 5 minutes per test.
 
 ## Run
 
@@ -113,7 +125,7 @@ The matrix instructions differ between AMD GPU families, in how operands and res
 |---|---|---|
 | RDNA4: gfx1201 | `wmma_gfx12.h` | tested on an RX 9070 |
 | RDNA4: gfx1200 | `wmma_gfx12.h` | same instructions, untested |
-| Any other | `wmma_generic.h` | general version with a build warning; checked on an RX 9070, not run on other GPUs |
+| Any other | `wmma_generic.h` | general version with a build warning; checked on an RX 9070 and a Radeon 8060S |
 
 To build the general version for a supported GPU, pass `-DTELA_HIP_WMMA_GENERIC=ON` to `build.cmd`. To add a tuned family:
 
@@ -132,7 +144,7 @@ The output on gfx1201 must stay the same. `attn/dense.cu` also uses the lane-bro
   - The gfx1201 bit lock of `kernels_linear_bf16` is now the one for hipBLASLt 1.5, which rounds about 0.05 % of the values differently from version 1.2 in HIP SDK 7.2. The error against FP64 is the same on both versions.
 - **Same seed, two results for 16 MP stills:** the memory plan depends on how much VRAM is free at the start. On the RX 9070 it lands on `qkv_chunk=4096` or `qkv_chunk=0`, and the two round differently, so the picture differs slightly. The `[tela:perf]` line shows which plan ran. Runs with the same plan are normally identical; the exception is the known issue below.
 - **Upstream v0.6.1 merge (December 2026):** 21 commits past `1e3c35d`. The largest is the memory ledger (`core/admission.cpp`, `core/capacity.cpp`), which every GPU and host allocation now reserves from. On the RX 9070, H3 video, `--extend`, `tela decode` and SeedVR2 upscales are bit-identical to `v0.5.26-rocm.2`, with the same peak VRAM. HIP changes for this merge:
-  - The HIP `Arena` reserves its 64 MiB pieces from the ledger.
+  - On Windows, the HIP `Arena` reserves its 64 MiB pieces from the ledger.
   - The heap maps 32 MiB blocks by default. Upstream's default is the driver's granularity, which is 2 MiB on CUDA and 64 KiB on HIP. Mapping an 11 GiB model in 64 KiB blocks took a 512x512, 56-frame render from 24 s to 98 s; with 32 MiB blocks it takes 25 s.
   - The W4A8 WMMA kernel honours `scale_stride`. Before, a weight sliced by rows read the scales of the wrong rows. The planner slices the QKV weight this way when `head_groups` is above 1, which it can pick for large renders on tight VRAM. `kernels_linear_w4a8` checks it: the error against the unsliced result went from 0.43 to 0.
   - NVML is not queried for free VRAM, because its index lookup can match an NVIDIA card in a mixed machine.
@@ -175,7 +187,7 @@ The output on gfx1201 must stay the same. `attn/dense.cu` also uses the lane-bro
 - **Tall GEMMs (`hip/src/blas_hip.cu`):** hipBLASLt on gfx1201 tiles a GEMM's row count into at most 65536 workgroups. Past that (2^20 rows for narrow outputs with 16-row tiles, 2^22 rows at 128 columns), the extra workgroups wrap around and overwrite the first rows, with no error. The SeedVR2 VAE encoder's first layer is one GEMM over every pixel, so 2x upscales of large inputs broke: a 1122x1402 photo (6.35M rows) came out with a mosaic seam two thirds down and wrong detail above it. `dense_gemm` now splits any GEMM over 65536 rows into 65536-row calls. `dense_gemm_tall_m` checks a 1.1M-row GEMM against FP64 on every row for both input layouts (it found 1,039,439 wrong values before the change). The full-size upscale is now clean, bit-identical run to run, and matches upstream's CUDA render in structure.
 - **VRAM placement (Windows):** WDDM puts an allocation that does not fit in VRAM into system memory without an error, and GPU reads of it then run at PCIe speed (~55 GB/s). Three things pushed tela's buffers there:
   - `hipMemGetInfo` ignores other processes' VRAM (the desktop alone holds 2.4 GB of the RX 9070), so the planner overcommitted. `cudaMemGetInfo` now maps to `tela_hip::mem_get_info` (`hip/src/vram.cpp`), which caps free memory by what WDDM reports resident across all processes.
-  - One `hipMalloc` of a few GB spills even when enough VRAM is free. The `Arena` now backs one virtual range with 64 MiB `hipMemCreate` pieces.
+  - One `hipMalloc` of a few GB spills even when enough VRAM is free. On Windows, the `Arena` now backs one virtual range with 64 MiB `hipMemCreate` pieces. On Linux it uses `hipMalloc`, because tests failed with the pieces on a Radeon 8060S.
   - The runtime keeps about 2 GB of freed allocations resident in a cache that later allocations of other sizes do not reuse, so parking weights did not make room. `vram.cpp` sets `GPU_RESOURCE_CACHE_SIZE=0` before the first HIP call unless it is already set.
 
   With these, the 512x512 Ref2VA render went from 50 s to 31–36 s (decode 19 s to 5–11 s), with identical frames.
@@ -234,7 +246,7 @@ The license (BUSL-1.1) covers modified copies too. Every changed upstream file i
 - `native/src/models/h3/kernels/video_vae_attn.cu`: the int4 output epilogue moves into `store_quant_rows`, and the HIP build launches `attend_dec_wmma` for the INT8 path. That kernel norms, ropes and quantizes its own query rows.
 - `native/src/kernels/attn/dense_fp8.cuh`: the query staging moves into `stage_queries`, and the `ld.shared.v4` becomes plain HIP code. `native/src/kernels/attn/common/ptx.cuh` adds `ex2_pinned` for HIP.
 - `native/src/kernels/linear/w4a8_wmma.cuh`: follows upstream's rename of the branch limit to `k_max_swiglu_branches`.
-- `native/src/core/arena.h` and `arena.cpp`: the HIP `Arena` maps 64 MiB VMM pieces, reserved from the memory ledger, into one virtual range.
+- `native/src/core/arena.h` and `arena.cpp`: on Windows, the HIP `Arena` maps 64 MiB VMM pieces, reserved from the memory ledger, into one virtual range.
 - `native/src/core/heap.cpp`: the HIP VMM driver table, and a 32 MiB default block.
 - `native/src/core/capacity.cpp`: no NVML lookup under HIP. `native/src/core/os/mem.cpp`: `TELA_RAM_BUDGET` is read without allocating on Windows.
 - `native/tests/cpu/nn/dispatch_matrix.cpp`: under HIP the fused W4A8 SwiGLU is expected to be ready at 64 KB of shared memory, which is what its WMMA kernel needs.

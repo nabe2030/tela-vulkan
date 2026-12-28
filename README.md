@@ -1,18 +1,21 @@
-# tela-rocm: MiniMax-H3 on AMD Radeon GPUs (ROCm/HIP, Windows)
+# tela-rocm: MiniMax-H3 on AMD Radeon GPUs (ROCm/HIP, Windows and Linux)
 
-Generate **MiniMax-H3** video with audio and images up to 16 MP on an **AMD Radeon GPU** under **ROCm/HIP on Windows**. It is tuned for and tested on the RX 9070. Its kernels also compile for the RX 6000 series and newer, with no testing there yet. `tela-rocm` is a ROCm/HIP port of [sfumato-ai/tela](https://github.com/sfumato-ai/tela), a C++20 inference engine with no Python runtime.
+Generate **MiniMax-H3** video with audio and images up to 16 MP on an **AMD Radeon GPU** under **ROCm/HIP on Windows or Linux**. It is tuned for and tested on the RX 9070 under Windows. A contributor ran its tests on a Radeon 8060S under Linux. Its kernels also compile for the RX 6000 and RX 7000 series, with no testing there yet. `tela-rocm` is a ROCm/HIP port of [sfumato-ai/tela](https://github.com/sfumato-ai/tela), a C++20 inference engine with no Python runtime.
 
 > [!NOTE]
-> **This is `tela-rocm`, an unofficial community fork of [sfumato-ai/tela](https://github.com/sfumato-ai/tela)** that adds a ROCm/HIP backend for **AMD Radeon GPUs on Windows**. It is not affiliated with or endorsed by Sfumato AI. Report problems with the AMD build here, not upstream. The [original tela README](#original-tela-readme) follows the fork sections; its NVIDIA benchmarks, releases and install commands describe the original CUDA engine.
+> **This is `tela-rocm`, an unofficial community fork of [sfumato-ai/tela](https://github.com/sfumato-ai/tela)** that adds a ROCm/HIP backend for **AMD Radeon GPUs on Windows and Linux**. It is not affiliated with or endorsed by Sfumato AI. Report problems with the AMD build here, not upstream. The [original tela README](#original-tela-readme) follows the fork sections; its NVIDIA benchmarks, releases and install commands describe the original CUDA engine.
 
 ## About this fork
 
 | AMD GPU | State |
 |---|---|
-| RX 9070 series, gfx1201 | tuned, tested on an RX 9070 |
+| RX 9070 series, gfx1201 | tuned, tested on an RX 9070 under Windows |
 | RX 9060 series, gfx1200 | uses the same tuned kernels, untested |
-| RX 7000 and RX 6000 series, Ryzen AI Max (gfx1151) | the kernels compile for gfx1100, gfx1030 and gfx1151, but none has been run; they use general kernels that are 6 to 10 times slower on an RX 9070 |
+| Ryzen AI Max, gfx1151 | general kernels; a contributor ran the tests on a Radeon 8060S under Linux, with [known failures](native/hip/README.md#test-results-on-linux) |
+| RX 7000 and RX 6000 series | general kernels; they compile for gfx1100 and gfx1030, but have not been run |
 | RX 5000 series and older | not supported |
+
+The general kernels are 6 to 10 times slower than the tuned ones on an RX 9070.
 
 Reports from other cards are welcome as pull requests. [Adding a GPU family](native/hip/README.md#adding-a-gpu-family) explains how to add tuned kernels.
 
@@ -20,7 +23,7 @@ Reports from other cards are welcome as pull requests. [Adding a GPU family](nat
   - A HIP build of the same engine. The CUDA build is unchanged: every AMD difference lives in `native/hip/` or behind `#if defined(TELA_HIP)`.
   - Native RDNA4 WMMA kernels for the hot paths: W4A8 and INT8 GEMMs, DiT and video-decoder INT8 attention, Spark attention, and the video VAE convolution. Everything else runs through a bit-compatible emulation of NVIDIA's tensor-core PTX.
   - [tela studio](#tela-studio): a browser page for hand-driven renders, added by this fork.
-- **Build and run:** see [`native/hip/README.md`](native/hip/README.md) (Windows, ROCm 10.2, VS 2022 Build Tools, CMake 3.28+), and the AMD section of the [agent skill](skills/tela/SKILL.md#amd-rdna4--hip-build-tela-rocm). There are no prebuilt AMD binaries; build from source.
+- **Build and run:** see [`native/hip/README.md`](native/hip/README.md) for Windows and Linux with ROCm 10.2 and CMake 3.28+, and the AMD section of the [agent skill](skills/tela/SKILL.md#amd-rdna4--hip-build-tela-rocm). There are no prebuilt AMD binaries; build from source.
 - **Limits on AMD:** the GPU reports itself to tela as compute capability 8.6, so tela takes its RTX 3090 paths: INT4 (W4A8) and INT8 checkpoints work, FP8 and NVFP4 do not. A 16 GB card needs the INT4 text encoder.
 - **Status:** experimental. Kernel changes are checked bit for bit against the emulation path by the `l0` tests. One open issue: about 1 in 5–8 Ref2VA video renders differ slightly run to run (around 48 dB PSNR, visually identical). Stills can do it too: 1 of 12 runs of the text-to-image benchmark gave a picture of the same quality with visibly different flowers and background.
 - **License:** the same [Business Source License 1.1](LICENSE) (`BUSL-1.1`) as upstream, unchanged, with Sfumato AI's Additional Use Grant and commercial-use terms (free production use for individuals, non-commercial research, and organizations under USD 1M in Total Finances; each version becomes Apache-2.0 four years after its release). BUSL-1.1 covers modified copies and derivative works too. Every changed upstream file is marked `tela-rocm` in the code and listed in [`native/hip/README.md`](native/hip/README.md#modified-upstream-files).

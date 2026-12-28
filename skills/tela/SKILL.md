@@ -11,7 +11,7 @@ Runs on NVIDIA RTX 30 / 40 / 50 series GPUs — Ampere (`sm_86`), Ada (`sm_89`),
 
 Always read **both** your model's prompting guide (`models/<model>.md`) and its task playbook (`tasks/<model>/<task>.md`) before composing a command or prompt.
 
-This fork (`tela-rocm`) also builds for **AMD Radeon GPUs on Windows** through ROCm/HIP, tuned for and tested on the RX 9070 (gfx1201): see [AMD RDNA4 / HIP Build](#amd-rdna4--hip-build-tela-rocm) before running on an AMD GPU.
+This fork (`tela-rocm`) also builds for **AMD Radeon GPUs on Windows and Linux** through ROCm/HIP, tuned for and tested on the RX 9070 (gfx1201) under Windows: see [AMD RDNA4 / HIP Build](#amd-rdna4--hip-build-tela-rocm) before running on an AMD GPU.
 
 ## AMD RDNA4 / HIP Build (`tela-rocm`)
 
