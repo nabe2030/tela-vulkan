@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -85,6 +86,10 @@ class Ledger {
     void release(const Action& fence_and_return);
     void teardown(const Action& fence_and_return) noexcept;
     void teardown_bytes(std::size_t bytes, const Action& fence_and_return) noexcept;
+    template <class F> requires (std::is_class_v<std::remove_cvref_t<F>> && std::is_invocable_v<F&>)
+    void teardown(F&& fn) noexcept { teardown_impl(std::nullopt, std::ref(fn)); }
+    template <class F> requires (std::is_class_v<std::remove_cvref_t<F>> && std::is_invocable_v<F&>)
+    void teardown_bytes(std::size_t bytes, F&& fn) noexcept { teardown_impl(bytes, std::ref(fn)); }
    private:
     friend class Ledger;
     void withdraw() noexcept;

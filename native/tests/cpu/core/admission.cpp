@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <exception>
 #include <limits>
+#include <new>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -207,6 +208,44 @@ void test_wddm_unresolved_process_usage_fallback() {
   ok.release([] {});
   g.release([] {});
   ledger.verify();
+}
+
+void test_borrowed_teardown() {
+  // Deterministic stand-in for allocation failure during conversion to an owning std::function.
+  struct Cleanup {
+    int calls = 0;
+    Cleanup() = default;
+    Cleanup(const Cleanup&) { throw std::bad_alloc(); }
+    void operator()() { ++calls; }
+  } cleanup;
+
+  Ledger ledger({{k_gpu0, Account{.free_bytes = 64}}});
+  auto grant = ledger.reserve(std::array{Amount{k_gpu0, 48}});
+  grant.back([] {});
+  int actions = 0;
+  const Ledger::Action action = [&] { ++actions; };
+  grant.teardown_bytes(0, action);
+  require(actions == 1 && grant.is_backed() && ledger.inspect(k_gpu0)->account.owned_bytes == 48,
+          "zero-byte teardown runs the existing Action without returning memory");
+  grant.teardown_bytes(16, cleanup);
+  require(cleanup.calls == 1 && grant.is_backed() && ledger.inspect(k_gpu0)->account.owned_bytes == 32,
+          "partial teardown borrows its callback and returns only the requested bytes");
+  grant.teardown(cleanup);
+  require(cleanup.calls == 2 && !grant && ledger.inspect(k_gpu0)->account.owned_bytes == 0,
+          "full teardown borrows its callback and retires the grant");
+  grant.teardown(cleanup);
+  require(cleanup.calls == 3 && ledger.snapshot().healthy, "unbacked cleanup runs once");
+
+  auto owned = ledger.reserve(std::array{Amount{k_gpu0, 8}});
+  owned.back([] {});
+  owned.teardown(action);
+  require(actions == 2 && !owned && ledger.inspect(k_gpu0)->account.owned_bytes == 0,
+          "existing Action retires a backed grant exactly once");
+
+  auto failing = ledger.reserve(std::array{Amount{k_gpu0, 8}});
+  failing.back([] {});
+  failing.teardown([] { throw std::bad_alloc(); });
+  require(!failing && !ledger.snapshot().healthy, "a throwing cleanup still poisons the ledger");
 }
 
 void test_grant_transactions_and_opaque() {
@@ -522,6 +561,7 @@ int main() {
     test_account_cross_product();
     test_uma_propagation_and_multi_gpu_isolation();
     test_wddm_unresolved_process_usage_fallback();
+    test_borrowed_teardown();
     test_grant_transactions_and_opaque();
     test_ledger_last_page_epoch_8_workers();
     test_scoped_verify_opaque_isolation_and_gate_upgrade();
