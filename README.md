@@ -11,8 +11,9 @@ Generate **MiniMax-H3** video with audio and images up to 16 MP on an **AMD Rade
 |---|---|
 | RX 9070 series, gfx1201 | tuned, tested on an RX 9070 under Windows |
 | RX 9060 series, gfx1200 | uses the same tuned kernels, untested |
-| Ryzen AI Max, gfx1151 | general kernels; a contributor ran the tests on a Radeon 8060S under Linux, with [known failures](native/hip/README.md#test-results-on-linux) |
-| RX 7000 and RX 6000 series | general kernels; they compile for gfx1100 and gfx1030, but have not been run |
+| Ryzen AI Max, gfx1151 | native matrix kernels; a contributor ran the tests on a Radeon 8060S under Linux, with [known failures](native/hip/README.md#test-results-on-linux) |
+| RX 7000 series and other gfx11 chips: gfx1100 to gfx1103, gfx1150, gfx1152 | the same native matrix kernels as gfx1151, untested; run the [`hip_wmma` test](native/hip/README.md#adding-a-gpu-family) before rendering |
+| RX 6000 series | general kernels; they compile for gfx1030, but have not been run |
 | RX 5000 series and older | not supported |
 
 The general kernels are 6 to 10 times slower than the tuned ones on an RX 9070.

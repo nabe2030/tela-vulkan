@@ -1,6 +1,6 @@
 #pragma once
-// tela-rocm (new file): wave32 WMMA for gfx1151. Lanes l and l ^ 16 supply the same
-// complete K row. Accumulator element v holds row 2*v + l/16, column l%16.
+// tela-rocm (new file): wave32 WMMA for gfx11 (RDNA3 and RDNA3.5), run only on gfx1151 so far.
+// Lanes l and l ^ 16 supply the same complete K row. Accumulator element v holds row 2*v + l/16, column l%16.
 // Keep that ordering across K steps and exchange rows only at the interface boundary.
 
 namespace tela_hip::wmma {
