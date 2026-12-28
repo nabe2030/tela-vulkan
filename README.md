@@ -16,7 +16,7 @@ Generate **MiniMax-H3** video with audio and images up to 16 MP on an **AMD Rade
 | RX 6000 series | general kernels; they compile for gfx1030, but have not been run |
 | RX 5000 series and older | not supported |
 
-The general kernels are 6 to 10 times slower than the tuned ones on an RX 9070.
+The general kernels are 5 to 7 times slower than the tuned ones on an RX 9070.
 
 Reports from other cards are welcome as pull requests. [Adding a GPU family](native/hip/README.md#adding-a-gpu-family) explains how to add tuned kernels.
 
