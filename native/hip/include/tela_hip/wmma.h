@@ -38,7 +38,8 @@ typedef float v8f __attribute__((ext_vector_type(8)));
 #include "tela_hip/wmma_generic.h"
 #elif !defined(__HIP_DEVICE_COMPILE__) || defined(__gfx1200__) || defined(__gfx1201__)
 #include "tela_hip/wmma_gfx12.h"
-#elif defined(__gfx1151__)
+#elif defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
+    defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__)
 #include "tela_hip/wmma_gfx11.h"
 #else
 #warning "tela-rocm has no matrix code tuned for this GPU family, so it uses the general version, which is much slower. See 'Adding a GPU family' in native/hip/README.md."

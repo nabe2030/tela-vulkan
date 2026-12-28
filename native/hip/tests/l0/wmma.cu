@@ -84,14 +84,16 @@ int main() {
     CUDA_CHECK(cudaDeviceSynchronize());
     const auto got = dout.download();
 
-    // The exact products lie on a 1/64 grid. On gfx1151 even direct FP16 and BF16 WMMA
+    // The exact products lie on a 1/64 grid. On gfx11 even direct FP16 and BF16 WMMA
     // instructions round some sums (up to 2^-14 on this fixture). Allow 1/128 of one grid
     // step there. Keep zero, all integer cases, generic code and other architectures exact.
-    bool native_gfx1151 = false;
+    bool native_gfx11 = false;
 #if !defined(TELA_HIP_WMMA_GENERIC)
     int device = 0;
     CUDA_CHECK(hipGetDevice(&device));
-    native_gfx1151 = tela_hip_is_arch("gfx1151", device);
+    // The chips for which wmma.h picks wmma_gfx11.h.
+    for (const char* arch : {"gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152"})
+      native_gfx11 |= tela_hip_is_arch(arch, device);
 #endif
 
     for (int r = 0; r < n; ++r)
@@ -109,7 +111,7 @@ int main() {
           const float g = got[t * n * n + r * n + c];
           std::int32_t bits;
           std::memcpy(&bits, &g, sizeof bits);
-          const float tolerance = native_gfx1151 && t >= 5 && t < 8 && want_f[t - 5] != 0.f ? 0x1p-13f : 0.f;
+          const float tolerance = native_gfx11 && t >= 5 && t < 8 && want_f[t - 5] != 0.f ? 0x1p-13f : 0.f;
           require(t < 5 ? bits == want_i[t] : std::abs(g - want_f[t - 5]) <= tolerance,
                   std::string(names[t]) + ": wrong value at row " + std::to_string(r) + ", column " + std::to_string(c));
         }
