@@ -125,6 +125,7 @@ The matrix instructions differ between AMD GPU families, in how operands and res
 |---|---|---|
 | RDNA4: gfx1201 | `wmma_gfx12.h` | tested on an RX 9070 |
 | RDNA4: gfx1200 | `wmma_gfx12.h` | same instructions, untested |
+| RDNA 3.5: gfx1151 | `wmma_gfx11.h` | wave32, Ryzen AI Max |
 | Any other | `wmma_generic.h` | general version with a build warning; checked on an RX 9070 and a Radeon 8060S |
 
 To build the general version for a supported GPU, pass `-DTELA_HIP_WMMA_GENERIC=ON` to `build.cmd`. To add a tuned family:

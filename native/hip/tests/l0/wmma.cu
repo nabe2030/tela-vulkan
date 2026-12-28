@@ -5,6 +5,7 @@
 #include "common/test_support.h"
 #include "tela_hip/wmma.h"
 
+#include <cmath>
 #include <cstdint>
 #include <random>
 #include <string>
@@ -32,9 +33,12 @@ __global__ void __launch_bounds__(32) wmma_kernel(const std::int8_t* a, const st
   const std::uint32_t la = __cvta_generic_to_shared(sm[0]), lb = __cvta_generic_to_shared(sm[1]);
 
   wm::v8i s[5] = {};
-  s[4] = wm::from_rows(wm::v8i{} + 0x7fffffff);
+  // Distinct initial values expose lane and element permutations even before the first product.
+  for (int v = 0; v < 8; ++v) s[4][v] = 0x7fffffff - (lane + 32 * v);
+  s[4] = wm::from_rows(s[4]);
   wm::v8f f[4] = {};
-  f[2] = wm::from_rows(wm::v8f{} + float(1 + lane));
+  for (int v = 0; v < 8; ++v) f[2][v] = float(1 + lane + 32 * v);
+  f[2] = wm::from_rows(f[2]);
   for (int k0 = 0; k0 < k; k0 += 16) {
     const int at = row * k + k0 + half;
     const wm::v2i ha = *reinterpret_cast<const wm::v2i*>(a + at), hb = *reinterpret_cast<const wm::v2i*>(b + at);
@@ -80,6 +84,16 @@ int main() {
     CUDA_CHECK(cudaDeviceSynchronize());
     const auto got = dout.download();
 
+    // The exact products lie on a 1/64 grid. On gfx1151 even direct FP16 and BF16 WMMA
+    // instructions round some sums (up to 2^-14 on this fixture). Allow 1/128 of one grid
+    // step there. Keep zero, all integer cases, generic code and other architectures exact.
+    bool native_gfx1151 = false;
+#if !defined(TELA_HIP_WMMA_GENERIC)
+    int device = 0;
+    CUDA_CHECK(hipGetDevice(&device));
+    native_gfx1151 = tela_hip_is_arch("gfx1151", device);
+#endif
+
     for (int r = 0; r < n; ++r)
       for (int c = 0; c < n; ++c) {
         std::int32_t ss = 0, su = 0, us = 0;
@@ -87,15 +101,16 @@ int main() {
           const std::int32_t x = a[r * k + i], y = b[c * k + i];
           ss += x * y, su += x * (y & 255), us += (x & 255) * y;
         }
-        const std::int32_t wrapped = std::int32_t(std::uint32_t(ss) + 0x7fffffffu);
-        // from_rows starts D at 1 + lane, where lane = 16 (r / 8) + c owns the element.
-        const float fs = float(ss) / 64, want_f[4] = {fs, fs, fs + float(1 + 16 * (r / 8) + c), 0.f};
+        const int index = 16 * (r / 8) + c + 32 * (r % 8);
+        const std::int32_t wrapped = std::int32_t(std::uint32_t(ss) + (0x7fffffffu - index));
+        const float fs = float(ss) / 64, want_f[4] = {fs, fs, fs + float(1 + index), 0.f};
         const std::int32_t want_i[5] = {ss, ss, su, us, wrapped};
         for (int t = 0; t < cases; ++t) {
           const float g = got[t * n * n + r * n + c];
           std::int32_t bits;
           std::memcpy(&bits, &g, sizeof bits);
-          require(t < 5 ? bits == want_i[t] : g == want_f[t - 5],
+          const float tolerance = native_gfx1151 && t >= 5 && t < 8 && want_f[t - 5] != 0.f ? 0x1p-13f : 0.f;
+          require(t < 5 ? bits == want_i[t] : std::abs(g - want_f[t - 5]) <= tolerance,
                   std::string(names[t]) + ": wrong value at row " + std::to_string(r) + ", column " + std::to_string(c));
         }
       }
