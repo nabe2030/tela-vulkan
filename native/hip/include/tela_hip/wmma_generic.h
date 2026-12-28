@@ -82,6 +82,9 @@ __device__ __forceinline__ Acc mma(Frag a, Frag b, Acc d) {
 #pragma unroll
     for (int w = 0; w < words; ++w) d[v] = Add{}(__shfl_sync(0xffffffffu, int(a[w]), row + 16), hi[w], d[v]);
   }
+  // Pins the sums here. The compiler otherwise moves them past the kernel's next stores, and every gathered row stays in
+  // a register until then, which spills. In the int8 layers that cost 4 to 5 times the time.
+  asm volatile("" : "+v"(d));
   return d;
 }
 

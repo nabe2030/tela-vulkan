@@ -119,7 +119,7 @@ It also reports the per-SM shared memory as the 64 KB per-workgroup limit. An RD
 
 ### Adding a GPU family
 
-The matrix instructions differ between AMD GPU families, in how operands and results are spread over a wave. The kernels do not call them directly. They use the interface in `include/tela_hip/wmma.h`, and one file per family implements it. A family without its own file gets a general version that uses no matrix instructions. It is much slower, and the build prints a warning. On an RX 9070 it takes 1530 s instead of 147 s for a 736x1312, 73-frame video, and 428 s instead of 67 s for a 16 MP still. Its fp32 sums round differently, so pictures differ in small details from the tuned version's.
+The matrix instructions differ between AMD GPU families, in how operands and results are spread over a wave. The kernels do not call them directly. They use the interface in `include/tela_hip/wmma.h`, and one file per family implements it. A family without its own file gets a general version that uses no matrix instructions. It is much slower, and the build prints a warning. On an RX 9070 it takes 973 s instead of 147 s for a 736x1312, 73-frame video, and 331 s instead of 67 s for a 16 MP still. Its fp32 sums round differently, so pictures differ in small details from the tuned version's.
 
 | Family | File | State |
 |---|---|---|
