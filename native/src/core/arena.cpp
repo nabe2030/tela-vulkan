@@ -76,7 +76,7 @@ void Arena::resize(std::size_t bytes) {
   if (!try_resize(bytes)) CUDA_CHECK(cudaErrorMemoryAllocation);
 }
 
-#if defined(TELA_HIP)
+#if defined(TELA_HIP) && defined(TELA_HIP_WDDM_ARENA)
 // tela-rocm: under WDDM, one hipMalloc of a few GB lands in system memory once VRAM fragments, and kernels then
 // read it at PCIe speed. The arena reserves one virtual range and backs it with 64 MiB pieces that fit VRAM holes.
 // The ledger is charged for the whole pieces, which is what the range holds in VRAM.

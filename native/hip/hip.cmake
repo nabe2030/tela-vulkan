@@ -24,8 +24,12 @@ endif()
 if(ROCM_PATH)
   list(APPEND CMAKE_PREFIX_PATH "${ROCM_PATH}")
   # clang does not find ROCm 10.2's device bitcode on its own.
-  string(APPEND CMAKE_CXX_FLAGS_INIT " --rocm-device-lib-path=\"${ROCM_PATH}/lib/llvm/amdgcn/bitcode\"")
-  string(APPEND CMAKE_HIP_FLAGS_INIT " --rocm-device-lib-path=\"${ROCM_PATH}/lib/llvm/amdgcn/bitcode\"")
+  set(_bitcode "${ROCM_PATH}/lib/llvm/amdgcn/bitcode")
+  if(NOT IS_DIRECTORY "${_bitcode}" AND IS_DIRECTORY "${ROCM_PATH}/amdgcn/bitcode")
+    set(_bitcode "${ROCM_PATH}/amdgcn/bitcode")
+  endif()
+  string(APPEND CMAKE_CXX_FLAGS_INIT " --rocm-device-lib-path=\"${_bitcode}\"")
+  string(APPEND CMAKE_HIP_FLAGS_INIT " --rocm-device-lib-path=\"${_bitcode}\"")
 endif()
 
 # utf8proc (the tokenizer's Unicode tables) is C; build it with the clang next to clang++.
@@ -64,6 +68,7 @@ if(TELA_HIP_WMMA_GENERIC)
 endif()
 include_directories(BEFORE SYSTEM "${TELA_HIP_INCLUDE}")
 if(WIN32)
+  add_compile_definitions(TELA_HIP_WDDM_ARENA=1)
   add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 # RDNA wave32: a CUDA warp maps 1:1 onto an AMD wave (tela's kernels assume 32 lanes throughout).
@@ -332,6 +337,24 @@ target_link_libraries(tela_seedvr2 PUBLIC tela_engine_util hip::hipcub)
 target_include_directories(tela_seedvr2 SYSTEM PRIVATE third_party)
 target_compile_definitions(tela_seedvr2 PRIVATE TELA_STATIC)
 
+# Some Linux SDKs lack the device placement operators needed by hipCUB. Check the
+# actual headers and compiler before supplying them, so SDK updates cannot redefine them.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  block()
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+    try_compile(_has_placement_new
+      SOURCE_FROM_CONTENT placement.hip [[
+        #include <hip/hip_runtime.h>
+        #include <new>
+        __device__ int* construct(void* p) { return new (p) int(1); }
+      ]]
+      NO_CACHE)
+    if(NOT _has_placement_new)
+      target_compile_definitions(tela_seedvr2 PRIVATE TELA_HIP_NEEDS_PLACEMENT_NEW)
+    endif()
+  endblock()
+endif()
+
 tela_hip_library(tela_relayvsr
   src/models/relayvsr/options.cpp
   src/models/relayvsr/schedule.cpp
@@ -425,18 +448,17 @@ target_include_directories(tela_cli_support PUBLIC ${PROJECT_SOURCE_DIR}/apps/te
 target_include_directories(tela_cli_support SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party)
 target_link_libraries(tela_cli_support PUBLIC tela_engine httplib::httplib)
 
-# hip/src/launch_profiler.cpp replaces hipLaunchKernel (TELA_HIP_PROFILE=<file>); it must be an object of the
-# executable itself so the linker takes it ahead of amdhip64's import library.
 add_executable(tela-cli
   apps/tela/main.cpp
   apps/tela/render.cpp
   apps/tela/quantize.cpp
   apps/tela/refmod.cpp
-  hip/src/launch_profiler.cpp
 )
 set_target_properties(tela-cli PROPERTIES OUTPUT_NAME tela)
 target_link_libraries(tela-cli PRIVATE tela_cli_support)
 if(WIN32)
+  # The Win32 profiler interposes hipLaunchKernel ahead of amdhip64's import library.
+  target_sources(tela-cli PRIVATE hip/src/launch_profiler.cpp)
   target_sources(tela-cli PRIVATE apps/tela/tela.manifest)  # UTF-8 code page, long paths
 endif()
 

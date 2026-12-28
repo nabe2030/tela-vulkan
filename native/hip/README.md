@@ -38,6 +38,29 @@ The script configures `native\build\hip` with Ninja and ROCm's clang, then build
 HIP SDK 7.2 is no longer supported. Its installer sets `HIP_PATH` for the whole system, so if you still have it, set
 `HIP_PATH` to the 10.2 folder in every new console.
 
+## Build (Linux)
+
+Use a complete ROCm 10.2 installation with clang 24, hipBLAS, hipBLASLt and hipCUB.
+Set ROCM_PATH to its root and select the architecture of the installed GPU.
+From the repository root with CMake 3.28+ and Ninja, for example on a Radeon 8060S,
+
+```sh
+export ROCM_PATH=/opt/rocm
+export HIP_PATH="$ROCM_PATH"
+export CC="$ROCM_PATH/lib/llvm/bin/clang"
+export CXX="$ROCM_PATH/lib/llvm/bin/clang++"
+export HIPCXX="$CXX"
+cmake -S native -B build-hip -G Ninja -DTELA_HIP=ON -DTELA_TESTS=ON \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1151 \
+  -DCMAKE_HIP_COMPILER_ROCM_ROOT="$ROCM_PATH"
+cmake --build build-hip
+ctest --test-dir build-hip -R hip_wmma --output-on-failure
+ctest --test-dir build-hip -L cpu --output-on-failure
+ctest --test-dir build-hip -L l0 --output-on-failure
+```
+
+The launch profiler (TELA_HIP_PROFILE) requires Windows.
+
 ## Run
 
 A system with an AMD iGPU lists it as HIP device 0. Point tela at the discrete card:
