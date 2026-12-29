@@ -1472,7 +1472,7 @@ void launch_int8_gemm(const Int8GemmArgs& args, cudaStream_t stream) {
 }
 
 #else
-struct GemmBase {
+struct Int8GemmCore {
   using Output = cutlass::bfloat16_t;
   using Layout = cutlass::layout::RowMajor;
   static constexpr int align = 16;
@@ -1503,7 +1503,7 @@ struct GemmBase {
 };
 
 template <int SwizzleN>
-struct Gemm : GemmBase {
+struct Gemm : Int8GemmCore {
   using Epilogue = cutlass::epilogue::threadblock::Sm80EVT<Store, WithBias>;
   using Adapter = AdapterFor<Epilogue, SwizzleN>;
 };

@@ -26,7 +26,7 @@ namespace tela::cli {
 
 using parse::ascii_lower;
 
-enum class SpecPolicy : std::uint8_t { local_fs, http_upload };
+enum class SpecMode : std::uint8_t { local_fs, http_upload };
 enum class MetadataMode : std::uint8_t { none, sidecar, embed };
 
 inline const char* metadata_mode_name(MetadataMode mode) noexcept {
@@ -95,6 +95,12 @@ struct LoadedRefs {
   std::vector<tela_audio_ref> audio_views;
 };
 
+struct RefFitCredits {
+  std::vector<std::size_t> sheet_pending_bytes;
+  std::vector<std::size_t> guide_pending_bytes;
+  bool skip_ledger_refresh = false;
+};
+
 struct OwnedOutput {
   std::vector<std::uint8_t> frames;
   std::vector<float> audio;
@@ -124,7 +130,7 @@ struct ScopedTempFiles {
 };
 
 struct MediaResolver {
-  SpecPolicy policy = SpecPolicy::http_upload;
+  SpecMode policy = SpecMode::http_upload;
   std::filesystem::path work_dir;
   ScopedTempFiles* temps = nullptr;
   std::atomic<std::uint64_t>* seq = nullptr;
@@ -136,7 +142,7 @@ struct MediaResolver {
                                  std::string_view content_type, std::string_view fallback_ext = ".png") const;
 };
 
-struct ServeOptionPolicy {
+struct ServeOptionConfig {
   std::vector<std::string> global_options, startup_family_options, default_preset_options;
   std::string startup_checkpoint, startup_family;
   bool startup_is_upscaler = false;
@@ -206,8 +212,15 @@ tela_inputs build_inputs(const std::vector<tela_video>& guides, const std::vecto
                        int frames, std::uint64_t seed, const std::string& prompt_neg = {}, float cfg_scale = 0.0f);
 RefBundle parse_refs(const std::vector<std::string>& refs);
 std::string prompt_refs_value(const RefBundle& refs);
-LoadedRefs load_refs(const RefBundle& refs, int max_clip_frames, double clip_target_fps = 24.0);
-LoadedRefs load_render_refs(const RefBundle& refs, int frames, double clip_target_fps = 24.0);
+std::optional<engine::Options> parse_guide_scale_options(const RefBundle& refs, const engine::Family* family,
+                                                         std::span<const std::string> options);
+std::vector<engine::ClipScale> resolve_guide_scales(const RefBundle& refs, const engine::Family* family,
+                                                    const engine::Options* opts, int out_w = 0, int out_h = 0);
+LoadedRefs load_refs(const RefBundle& refs, int max_clip_frames, double clip_target_fps = 24.0,
+                     const RefFitCredits* credits = nullptr, std::span<const engine::ClipScale> guide_scales = {});
+LoadedRefs load_render_refs(const RefBundle& refs, int frames, double clip_target_fps = 24.0,
+                            const RefFitCredits* credits = nullptr,
+                            std::span<const engine::ClipScale> guide_scales = {});
 void check_audio_ref_mode(std::size_t audio_ref_count, std::span<const std::string> opts);
 void check_refs_exist(const RefBundle& refs, const std::string& prefix = {});
 
@@ -218,10 +231,10 @@ bool has_option_key(std::span<const std::string> opts, std::string_view key);
 std::string find_option_value(std::span<const std::string> opts, std::string_view key);
 
 void validate_model_id(std::string_view requested);
-void apply_spec_field(RenderSpec& spec, std::string_view raw_key, std::string_view value, SpecPolicy policy,
+void apply_spec_field(RenderSpec& spec, std::string_view raw_key, std::string_view value, SpecMode policy,
                       const engine::Family* family = nullptr, const MediaResolver* resolver = nullptr,
                       bool trusted_upload_path = false, std::string_view error_param = {});
-void parse_spec_json(const nlohmann::json& j, RenderSpec& spec, SpecPolicy policy,
+void parse_spec_json(const nlohmann::json& j, RenderSpec& spec, SpecMode policy,
                      const engine::Family* family = nullptr, const MediaResolver* resolver = nullptr,
                      bool require_prompt = true);
 nlohmann::json spec_to_json(const RenderSpec& spec);
@@ -231,9 +244,9 @@ void validate_local_media_inputs(const RenderSpec& spec, const engine::Family* f
 void preflight_validate_options(std::span<const std::string> opts, const engine::Family* family = nullptr,
                                 const engine::ModelSpec* spec = nullptr);
 
-void partition_startup_options(std::span<const std::string> engine_options, ServeOptionPolicy& policy,
+void partition_startup_options(std::span<const std::string> engine_options, ServeOptionConfig& policy,
                                const std::filesystem::path& default_preset = {});
-std::vector<std::string> build_effective_options(const ServeOptionPolicy& policy, const std::string& resolved_ckpt,
+std::vector<std::string> build_effective_options(const ServeOptionConfig& policy, const std::string& resolved_ckpt,
                                                  const std::string& target_family,
                                                  std::span<const std::string> job_opts);
 std::vector<std::string> build_shot_options(std::span<const std::string> base_opts,

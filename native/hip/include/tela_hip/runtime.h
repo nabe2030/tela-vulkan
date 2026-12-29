@@ -102,6 +102,9 @@
 #define cudaHostRegister hipHostRegister
 #define cudaHostUnregister hipHostUnregister
 #define cudaHostGetDevicePointer hipHostGetDevicePointer
+#define cudaPointerAttributes hipPointerAttribute_t
+#define cudaPointerGetAttributes hipPointerGetAttributes
+#define cudaMemoryTypeDevice hipMemoryTypeDevice
 #define cudaMemPool_t hipMemPool_t
 #define cudaUUID_t hipUUID
 #define cudaDeviceGetDefaultMemPool hipDeviceGetDefaultMemPool

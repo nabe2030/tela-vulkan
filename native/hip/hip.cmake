@@ -507,6 +507,10 @@ if(TELA_TESTS)
   # CPU tests: the CUDA build's list, without the ones that need the tela / tela_w4a4 shared libraries
   # (kernels_w4a4_c, c_abi_concurrency, c_abi_smoke, abi_exports), which this build does not make.
   # tokenizer_cpu_topology_cgroup skips its tela.dll unload check for the same reason.
+  tela_add_test(cpu ring_host_range_split tests/cpu/core/ring_host_range_split.cpp tela_core)
+  tela_add_test(cpu h3_encode_evict_deferral tests/cpu/models/h3_encode_evict_deferral.cpp tela_h3_pipeline tela_qwen3vl)
+  tela_add_test(cpu h3_dynamic_adaln_rank_cpu tests/cpu/models/h3_dynamic_adaln_rank_cpu.cpp tela_h3_dit tela_engine)
+  tela_add_test(cpu h3_video_vae_decode_budget tests/cpu/models/h3_video_vae_decode_budget.cpp tela_h3_video_vae)
   tela_add_test(cpu audio_vae_resample tests/cpu/models/audio_vae_resample.cpp tela_h3_audio_vae)
   tela_add_test(cpu bench_samples tests/cpu/cli/bench_samples.cpp)
   tela_add_test(cpu cli_combinations tests/cpu/cli/cli_combinations.cpp tela_cli_support)
@@ -650,6 +654,7 @@ if(TELA_TESTS)
 
   # GPU kernel parity tests: the oracle for the port (each compares a kernel against a reference).
   tela_add_test(l0 basis_head tests/l0/basis_head.cu tela_h3_dit)
+  tela_add_test(l0 h3_dynamic_adaln_rank tests/l0/h3_dynamic_adaln_rank.cpp tela_h3_dit tela_lora tela_common)
   tela_add_test(l0 core_heap tests/l0/core_heap.cu tela_core tela_gpu)
   tela_add_test(l0 core_heap_alloc tests/l0/core_heap_alloc.cpp tela_core)
   tela_add_test(l0 core_heap_lifecycle tests/l0/core_heap_lifecycle.cpp tela_engine)
