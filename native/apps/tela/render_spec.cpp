@@ -1,7 +1,9 @@
 #include "render_spec.h"
 
 #include "core/base64.h"
+#include "core/checked.h"
 #include "core/safetensors.h"
+#include "gpu/profile.h"
 #include "output_name.h"
 
 #include <algorithm>
@@ -240,7 +242,7 @@ void ScopedTempFiles::clear() noexcept {
 }
 
 std::string MediaResolver::resolve_prompt(std::string_view param, std::string_view value, bool strict_at_reject) const {
-  if (policy == SpecPolicy::local_fs) {
+  if (policy == SpecMode::local_fs) {
     try {
       return resolve_prompt_text(std::string(value), param);
     } catch (const BadRequest&) {
@@ -283,7 +285,7 @@ std::string MediaResolver::resolve_media(std::string_view param, std::string_vie
       throw BadRequest("data URI for '" + std::string(param) + "' must use ;base64", std::string(param));
     return materialize_upload(param, base64::decode(value.substr(comma + 1)), {}, meta, fallback_ext);
   }
-  if (policy == SpecPolicy::local_fs || allow_local_paths) return std::string(value);
+  if (policy == SpecMode::local_fs || allow_local_paths) return std::string(value);
   throw BadRequest("local file paths are not allowed over HTTP for '" + std::string(param) + "'", std::string(param),
                    400, "invalid_value");
 }
@@ -695,20 +697,94 @@ std::string prompt_refs_value(const RefBundle& refs) {
   return out.empty() ? std::string("none") : out;
 }
 
-LoadedRefs load_refs(const RefBundle& refs, int max_clip_frames, double clip_target_fps) {
+std::optional<engine::Options> parse_guide_scale_options(const RefBundle& refs, const engine::Family* family,
+                                                         std::span<const std::string> options) {
+  if (!family || !family->guide_decode_scale || refs.guides.empty()) return std::nullopt;
+  try {
+    std::vector<std::string_view> views;
+    views.reserve(options.size());
+    for (const std::string& o : options) views.emplace_back(o);
+    return engine::parse_with_auto_preset(views);
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
+std::vector<engine::ClipScale> resolve_guide_scales(const RefBundle& refs, const engine::Family* family,
+                                                    const engine::Options* opts, int out_w, int out_h) {
+  std::vector<engine::ClipScale> scales(refs.guides.size());
+  if (!family || !family->guide_decode_scale || !opts) return scales;
+  for (std::size_t i = 0; i < refs.guides.size(); ++i) {
+    scales[i] = engine::guide_decode_scale(family, *opts, refs.guides[i].mp, out_w, out_h);
+  }
+  return scales;
+}
+
+LoadedRefs load_refs(const RefBundle& refs, int max_clip_frames, double clip_target_fps,
+                     const RefFitCredits* credits, std::span<const engine::ClipScale> guide_scales) {
+  const bool skip_refresh = credits != nullptr && credits->skip_ledger_refresh;
+  auto sheet_credit = [&](std::size_t i) noexcept -> gpu::HostFitCredit {
+    return {
+        .pending_bytes = (credits && i < credits->sheet_pending_bytes.size()) ? credits->sheet_pending_bytes[i] : 0,
+        .skip_ledger_refresh = skip_refresh,
+    };
+  };
+  auto guide_credit = [&](std::size_t i) noexcept -> gpu::HostFitCredit {
+    return {
+        .pending_bytes = (credits && i < credits->guide_pending_bytes.size()) ? credits->guide_pending_bytes[i] : 0,
+        .skip_ledger_refresh = skip_refresh,
+    };
+  };
+  auto guide_scale = [&](std::size_t i) noexcept -> engine::ClipScale {
+    return i < guide_scales.size() ? guide_scales[i] : engine::ClipScale{};
+  };
   LoadedRefs out;
-  for (const SheetRef& s : refs.sheets) out.sheets.push_back(engine::read_picture(s.path));
+  for (std::size_t i = 0; i < refs.sheets.size(); ++i)
+    out.sheets.push_back(engine::read_picture(refs.sheets[i].path, sheet_credit(i)));
   out.sheet_views = make_sheet_views(out.sheets, refs.sheets);
   if (refs.guides.size() <= 1) {
-    for (const GuideRef& g : refs.guides)
-      out.clips.push_back(engine::read_clip(g.path, max_clip_frames, clip_target_fps));
+    for (std::size_t i = 0; i < refs.guides.size(); ++i)
+      out.clips.push_back(
+          engine::read_clip(refs.guides[i].path, max_clip_frames, clip_target_fps, guide_credit(i), guide_scale(i)));
   } else {
-    std::vector<std::future<engine::Clip>> futs;
-    for (const GuideRef& g : refs.guides)
-      futs.push_back(std::async(std::launch::async, [p = g.path, max_clip_frames, clip_target_fps] {
-        return engine::read_clip(p, max_clip_frames, clip_target_fps);
-      }));
-    for (auto& f : futs) out.clips.push_back(f.get());
+    std::size_t combined_rgb_bytes = 0;
+    std::size_t combined_pending = 0;
+    bool all_probed = true;
+    for (std::size_t i = 0; i < refs.guides.size(); ++i) {
+      combined_pending = vram::sat_add(combined_pending, guide_credit(i).pending_bytes);
+      if (!all_probed) continue;
+      try {
+        const engine::ClipProbe info = engine::probe_clip(refs.guides[i].path);
+        const std::size_t peak =
+            engine::clip_read_bounds(info, max_clip_frames, clip_target_fps, guide_scale(i)).peak_rgb_bytes();
+        if (peak == 0) {
+          all_probed = false;
+          continue;
+        }
+        combined_rgb_bytes = vram::sat_add(combined_rgb_bytes, peak);
+      } catch (...) {
+        all_probed = false;
+      }
+    }
+    if (all_probed) {
+      gpu::require_host_memory(combined_rgb_bytes, "load_refs combined guide clips",
+                               {.pending_bytes = combined_pending, .skip_ledger_refresh = skip_refresh});
+      std::vector<std::future<engine::Clip>> futs;
+      futs.reserve(refs.guides.size());
+      for (std::size_t i = 0; i < refs.guides.size(); ++i) {
+        futs.push_back(std::async(
+            std::launch::async,
+            [p = refs.guides[i].path, max_clip_frames, clip_target_fps, credit = guide_credit(i),
+             scale = guide_scale(i)] {
+              return engine::read_clip(p, max_clip_frames, clip_target_fps, credit, scale);
+            }));
+      }
+      for (auto& f : futs) out.clips.push_back(f.get());
+    } else {
+      for (std::size_t i = 0; i < refs.guides.size(); ++i)
+        out.clips.push_back(
+            engine::read_clip(refs.guides[i].path, max_clip_frames, clip_target_fps, guide_credit(i), guide_scale(i)));
+    }
   }
   out.guide_views = make_guide_views(out.clips, refs.guides);
   for (const fs::path& p : refs.audios) out.sounds.push_back(engine::read_pcm(p));
@@ -716,8 +792,9 @@ LoadedRefs load_refs(const RefBundle& refs, int max_clip_frames, double clip_tar
   return out;
 }
 
-LoadedRefs load_render_refs(const RefBundle& refs, int frames, double clip_target_fps) {
-  try { return load_refs(refs, frames > 0 ? frames + 32 : 0, clip_target_fps); }
+LoadedRefs load_render_refs(const RefBundle& refs, int frames, double clip_target_fps, const RefFitCredits* credits,
+                            std::span<const engine::ClipScale> guide_scales) {
+  try { return load_refs(refs, frames > 0 ? frames + 32 : 0, clip_target_fps, credits, guide_scales); }
   catch (const BadRequest&) { throw; }
   catch (const std::exception& e) { throw BadRequest(e.what(), "refs"); }
 }
@@ -790,7 +867,7 @@ void validate_model_id(std::string_view requested) {
     throw BadRequest("'model' must be a bare checkpoint name without path separators or traversal", "model", 400, "invalid_value");
 }
 
-void apply_spec_field(RenderSpec& spec, std::string_view raw_key, std::string_view value, SpecPolicy policy,
+void apply_spec_field(RenderSpec& spec, std::string_view raw_key, std::string_view value, SpecMode policy,
                       const engine::Family* family, const MediaResolver* resolver, bool trusted_upload_path,
                       std::string_view error_param) {
   const std::string key = normalize_key(raw_key);
@@ -801,7 +878,7 @@ void apply_spec_field(RenderSpec& spec, std::string_view raw_key, std::string_vi
   if (key == "prompt") { spec.prompt = res.resolve_prompt(param, value); return; }
   if (key == "prompt-neg") { spec.prompt_neg = res.resolve_prompt(param, value); return; }
   if (key == "model") {
-    if (policy == SpecPolicy::http_upload) {
+    if (policy == SpecMode::http_upload) {
       if (error_param == "options")
         throw BadRequest("'model' must be passed as a top-level field, not inside 'options'", "options", 400,
                          "invalid_value");
@@ -811,7 +888,7 @@ void apply_spec_field(RenderSpec& spec, std::string_view raw_key, std::string_vi
     return;
   }
   if (key == "size") {
-    if (policy == SpecPolicy::http_upload && ascii_lower(value) == "auto") { spec.size.clear(); spec.width = spec.height = 0; return; }
+    if (policy == SpecMode::http_upload && ascii_lower(value) == "auto") { spec.size.clear(); spec.width = spec.height = 0; return; }
     apply_size_spec(std::string(value), spec.width, spec.height, spec.options, "size");
     spec.size = std::string(value);
     return;
@@ -877,7 +954,7 @@ void apply_spec_field(RenderSpec& spec, std::string_view raw_key, std::string_vi
     return;
   }
   if (key == "out") {
-    if (policy == SpecPolicy::http_upload && !res.allow_local_paths)
+    if (policy == SpecMode::http_upload && !res.allow_local_paths)
       throw BadRequest("'out' is not allowed over HTTP", param, 400, "invalid_value");
     if (value.empty()) throw BadRequest("'out' must not be empty", param);
     spec.out = std::string(value);
@@ -890,14 +967,14 @@ void apply_spec_field(RenderSpec& spec, std::string_view raw_key, std::string_vi
 
   const engine::OptionDef* def = find_known_option(key, family);
   if (!def) throw BadRequest("unknown option '" + key + "'", param, 400, "unknown_parameter");
-  if (policy == SpecPolicy::http_upload) {
+  if (policy == SpecMode::http_upload) {
     const std::string low = ascii_lower(value);
-    if (def->http == engine::HttpPolicy::deny)
+    if (def->http == engine::HttpMode::deny)
       throw BadRequest("option '" + key + "' is not allowed over HTTP", param, 400, "invalid_value");
-    if (def->http == engine::HttpPolicy::bare_model_id && low != "none" && low != "off" &&
+    if (def->http == engine::HttpMode::bare_model_id && low != "none" && low != "off" &&
         !is_bare_asset_spec(value, def->repeatable || def->allow_colon_suffix))
       throw BadRequest("'" + param + "' must be a bare model identifier without path separators", param, 400, "invalid_value");
-    if (def->http == engine::HttpPolicy::upload_only && !trusted_upload_path && low != "off" && low != "none" &&
+    if (def->http == engine::HttpMode::upload_only && !trusted_upload_path && low != "off" && low != "none" &&
         !(res.allow_local_paths && !value.starts_with("data:"))) {
       const auto& field = def->allow_latent_upload && value.starts_with("data:") ? key : param;
       try {
@@ -937,7 +1014,7 @@ void apply_spec_field(RenderSpec& spec, std::string_view raw_key, std::string_vi
   spec.options.push_back(key + "=" + std::string(value));
 }
 
-void parse_spec_json(const nlohmann::json& j, RenderSpec& spec, SpecPolicy policy, const engine::Family* family,
+void parse_spec_json(const nlohmann::json& j, RenderSpec& spec, SpecMode policy, const engine::Family* family,
                      const MediaResolver* resolver, bool require_prompt) {
   if (!j.is_object()) throw BadRequest("JSON body must be an object");
   bool has_prompt = false;
@@ -989,7 +1066,7 @@ void parse_spec_json(const nlohmann::json& j, RenderSpec& spec, SpecPolicy polic
   }
   if (require_prompt && !has_prompt && !has_prompt_source(spec.options, family))
     throw BadRequest("missing required string field 'prompt'", "prompt");
-  if (spec.video_flags.has_codec || (spec.video_flags.has_preset && policy == SpecPolicy::local_fs)) {
+  if (spec.video_flags.has_codec || (spec.video_flags.has_preset && policy == SpecMode::local_fs)) {
     try { engine::validate_video_encode(spec.video_encode); }
     catch (const std::exception& e) { throw BadRequest(e.what(), "video_preset"); }
   }
@@ -1072,7 +1149,7 @@ RenderSpec load_spec_file(const fs::path& path) {
     throw std::runtime_error("invalid tela metadata JSON in " + parse::utf8_from_path(path) + ": " + e.what());
   }
   RenderSpec spec;
-  parse_spec_json(doc, spec, SpecPolicy::local_fs, nullptr, nullptr, false);
+  parse_spec_json(doc, spec, SpecMode::local_fs, nullptr, nullptr, false);
   spec.out.clear();
   return spec;
 }
@@ -1150,7 +1227,7 @@ void preflight_validate_options(std::span<const std::string> opts, const engine:
   }
 }
 
-void partition_startup_options(std::span<const std::string> engine_options, ServeOptionPolicy& policy,
+void partition_startup_options(std::span<const std::string> engine_options, ServeOptionConfig& policy,
                                const fs::path& default_preset) {
   policy.global_options.clear();
   policy.startup_family_options.clear();
@@ -1202,7 +1279,7 @@ void partition_startup_options(std::span<const std::string> engine_options, Serv
   if (!parsed.has_explicit_preload_codecs) policy.global_options.insert(policy.global_options.begin(), "preload-codecs=on");
 }
 
-std::vector<std::string> build_effective_options(const ServeOptionPolicy& policy, const std::string& resolved_ckpt,
+std::vector<std::string> build_effective_options(const ServeOptionConfig& policy, const std::string& resolved_ckpt,
                                                  const std::string& target_family, std::span<const std::string> job_opts) {
   std::vector<std::string> eff;
   if (!policy.startup_checkpoint.empty() && (resolved_ckpt.empty() || resolved_ckpt == policy.startup_checkpoint))

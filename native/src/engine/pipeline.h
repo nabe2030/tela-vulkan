@@ -30,6 +30,7 @@
 namespace tela::engine {
 
 struct Options;
+struct ClipScale;
 struct FrameSource;
 struct FrameSink;
 struct DecodeBuild;
@@ -41,13 +42,13 @@ struct RenderIO {
 };
 
 enum class OptionKind : std::uint8_t { flag, integer, number, text, model_asset, media_input, host_path };
-enum class HttpPolicy : std::uint8_t { deny, allow, bare_model_id, upload_only };
+enum class HttpMode : std::uint8_t { deny, allow, bare_model_id, upload_only };
 enum class OptionRole : std::uint8_t { none, first_frame, last_frame, edit_canvas, edit_mask, prompt_source, latent_only };
 
 struct OptionDef {
   std::string_view key;
   OptionKind kind = OptionKind::text;
-  HttpPolicy http = HttpPolicy::deny;
+  HttpMode http = HttpMode::deny;
   OptionRole role = OptionRole::none;
   const char* model_subdir = nullptr;
   bool repeatable = false;
@@ -164,7 +165,7 @@ inline std::vector<ProgressBand> compute_progress_bands(std::span<const double> 
   return bands;
 }
 
-class ProgressBandTracker {
+class ProgressBands {
  public:
   ProgressBand current() const noexcept {
     std::lock_guard<std::mutex> lk(mu_);
@@ -183,7 +184,7 @@ class ProgressBandTracker {
 
 class ScopedProgressBand {
  public:
-  ScopedProgressBand(ProgressBandTracker* tracker, ProgressBand sub) noexcept : tracker_(tracker) {
+  ScopedProgressBand(ProgressBands* tracker, ProgressBand sub) noexcept : tracker_(tracker) {
     if (!tracker_) return;
     prev_ = tracker_->current();
     const double span = std::max(0.0, prev_.end - prev_.start);
@@ -201,7 +202,7 @@ class ScopedProgressBand {
   ScopedProgressBand& operator=(const ScopedProgressBand&) = delete;
 
  private:
-  ProgressBandTracker* tracker_ = nullptr;
+  ProgressBands* tracker_ = nullptr;
   ProgressBand prev_{};
 };
 
@@ -227,7 +228,7 @@ struct Pipeline {
   virtual void release_vram(cudaStream_t stream) noexcept = 0;
   virtual void set_cancel_flag(const std::atomic<bool>* flag) noexcept { (void)flag; }
   virtual std::size_t held_bytes() const noexcept { return 0; }  // tela-rocm: device bytes held between renders
-  virtual void set_progress_tracker(ProgressBandTracker* tracker) noexcept { (void)tracker; }
+  virtual void set_progress_tracker(ProgressBands* tracker) noexcept { (void)tracker; }
   virtual std::size_t vram_mapped_bytes() const noexcept { return 0; }
   virtual ResidencyStatus residency_status() const noexcept { return {}; }
   virtual PreviewFramesView preview_frames() const noexcept { return {}; }
@@ -244,6 +245,7 @@ struct Family {
                    tela_progress_fn fn, void* ctx) = nullptr;
   std::filesystem::path (*resolve_alias)(std::string_view alias, std::span<const parse::ModelRoot> roots) = nullptr;
   DecodeSummary (*decode_latents)(const DecodeBuild& req) = nullptr;
+  ClipScale (*guide_decode_scale)(const Options& opts, double ref_mp, int out_w, int out_h) = nullptr;
 };
 
 std::span<const Family> families();
