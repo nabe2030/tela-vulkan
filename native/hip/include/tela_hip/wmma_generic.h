@@ -6,6 +6,18 @@
 // Integer results are exact. Float sums use one fmaf per K in ascending order, so their last bits can differ from the
 // matrix instructions'.
 
+// The byte dot products the GPU has: 2 = any signedness (gfx11 and later), 1 = signed x signed only (gfx10 except gfx1010
+// and gfx1013), 0 = none. The hip_wmma_generic_* tests set it lower, to run the other two versions on a newer GPU.
+#if !defined(TELA_HIP_WMMA_GENERIC_DOT)
+#if defined(__GFX11__) || defined(__GFX12__)
+#define TELA_HIP_WMMA_GENERIC_DOT 2
+#elif defined(__GFX10__) && !defined(__gfx1010__) && !defined(__gfx1013__)
+#define TELA_HIP_WMMA_GENERIC_DOT 1
+#else
+#define TELA_HIP_WMMA_GENERIC_DOT 0
+#endif
+#endif
+
 namespace tela_hip::wmma {
 
 typedef v2i I8Frag;
@@ -29,22 +41,32 @@ template <bool is_signed>
 __device__ __forceinline__ int byte_at(int x, int i) {
   return is_signed ? int(static_cast<signed char>(x >> (8 * i))) : int((unsigned(x) >> (8 * i)) & 0xFFu);
 }
+#if TELA_HIP_WMMA_GENERIC_DOT == 1
+// gfx11 and later have no sdot4, which matters only when a test picks this version there.
+__device__ __forceinline__ int sdot4(int a, int b, int d) {
+#if defined(__GFX11__) || defined(__GFX12__)
+  return __builtin_amdgcn_sudot4(true, a, true, b, d, false);
+#else
+  return __builtin_amdgcn_sdot4(a, b, d, false);
+#endif
+}
+#endif
 template <bool a_signed, bool b_signed>
 struct AddI8 {
   __device__ __forceinline__ int operator()(int a, int b, int d) const {
-#if defined(__GFX11__) || defined(__GFX12__)
+#if TELA_HIP_WMMA_GENERIC_DOT == 2
     return __builtin_amdgcn_sudot4(a_signed, a, b_signed, b, d, false);
-#elif defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || defined(__gfx1034__)
+#elif TELA_HIP_WMMA_GENERIC_DOT == 1
     // Signed x signed only: u = (u - 128) + 128 for an unsigned operand.
-    if (a_signed && b_signed) return __builtin_amdgcn_sdot4(a, b, d, false);
+    if (a_signed && b_signed) return sdot4(a, b, d);
     const int s = a_signed ? a : b, u = a_signed ? b : a;
-    return __builtin_amdgcn_sdot4(s, u ^ int(0x80808080u), d, false) +
-           int(unsigned(__builtin_amdgcn_sdot4(s, 0x01010101, 0, false)) << 7);
-#endif
+    return sdot4(s, u ^ int(0x80808080u), d) + int(unsigned(sdot4(s, 0x01010101, 0)) << 7);
+#else
     unsigned sum = unsigned(d);  // unsigned: the sums wrap
 #pragma unroll
     for (int i = 0; i < 4; ++i) sum += unsigned(byte_at<a_signed>(a, i) * byte_at<b_signed>(b, i));
     return int(sum);
+#endif
   }
 };
 struct AddF16 {
