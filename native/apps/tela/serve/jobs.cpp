@@ -305,7 +305,10 @@ DeleteResult serve_detail::ServerCore::delete_video(const std::string& id) {
     job_order.erase(std::remove(job_order.begin(), job_order.end(), id), job_order.end());
     if (active_sync_renders == 0 && active_video_renders == 0 && queue.empty()) last_idle_tp = steady_now();
   }
-  if (trigger_cancel) backend.cancel();
+  if (trigger_cancel) {
+    if (backend.hub) backend.hub->cancel_agent(backend.cancel);  // tela-rocm: not a studio render this job waits behind
+    else backend.cancel();
+  }
   jobs_cv.notify_all();
   events_cv.notify_all();
   return DeleteResult::ok;

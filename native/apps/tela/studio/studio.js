@@ -23,7 +23,9 @@ const page = {
   names: loadNames(),                          // ref id -> original file name, for chip labels after a reload
   phase: 'idle',
   phaseIndex: 0,
-  pending: '',                                 // output name of the render this page started or reattached to
+  queueVersion: -1,                            // of the /studio/queue answer on display
+  finished: null,                              // ids of the done jobs already shown; null until the first queue answer
+  progress: '',                                // the HUD's step text, repeated on the running job's row
   shown: '',                                   // output name on display in #preview
   frameSeq: -1,                                // -1 until the first poll
   stepMark: null,
@@ -51,6 +53,7 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+function newSeed() { return Math.floor(Math.random() * 2 ** 31); }
 function baseName(path) { return String(path || '').split(/[\\/]/).pop(); }
 function extOf(name) { return baseName(name).split('.').pop().toLowerCase(); }
 function isImage(name) { return EXT_KIND[extOf(name)] === 'picture'; }
@@ -456,6 +459,11 @@ function collectState() {
 }
 
 function restore(entry) {
+  restoreState(entry);
+  showOutput(entry.name);
+}
+
+function restoreState(entry) {
   const s = entry.state || {};
   const missing = new Set(entry.missing_refs || []);
   const asRef = (id) => ({ id, name: page.names[id] || id, status: missing.has(id) ? 'missing' : 'ready', error: '' });
@@ -481,7 +489,6 @@ function restore(entry) {
   page.slots.last_frame = s.last_frame ? asRef(s.last_frame) : null;
   applyCheckpoint($('checkpoint').value, false);
   showError('');
-  showOutput(entry.name);
 }
 
 // ---------- preview ----------
@@ -558,6 +565,7 @@ function updateHud(st) {
   if (st.quant) parts.push(st.quant);
   $('hud-rate').textContent = parts.length ? '\u00b7 ' + parts.join(' \u00b7 ') : '';
   const text = sampling ? `step ${st.step} / ${st.steps}` : phase === 'done' && st.steps ? `done \u00b7 ${st.steps} steps` : phase;
+  page.progress = is_agent ? '' : text;
   $('hud-step').textContent = is_agent ? `agent job \u00b7 ${text}` : st.phase === 'waiting' ? 'waiting for agent job' : text;
 }
 
@@ -585,14 +593,12 @@ function updateMemory(st) {
 
 function updateRender() {
   const button = $('render');
-  const busy = BUSY.has(page.phase) || page.posting;
+  const busy = BUSY.has(page.phase);
   const refs = [...page.chips, ...Object.values(page.slots).filter(Boolean)];
   const missing = refs.some((r) => r.status === 'missing');
   const uploading = refs.some((r) => r.status === 'uploading');
-  button.disabled = busy || missing || uploading;
-  button.textContent = page.phase === 'waiting' ? 'waiting for agent job'
-    : busy ? (page.pending || page.posting ? 'rendering...' : 'engine busy')
-    : missing ? 'missing reference' : uploading ? 'uploading...' : 'Render ▸';
+  button.disabled = page.posting || missing || uploading;
+  button.textContent = missing ? 'missing reference' : uploading ? 'uploading...' : busy ? 'Add to queue ▸' : 'Render ▸';
 }
 
 function applyState(st) {
@@ -601,24 +607,14 @@ function applyState(st) {
   page.phase = st.phase;
   if (first) {
     page.frameSeq = BUSY.has(st.phase) ? 0 : st.frame_seq;  // reattach: paint the running render's newest frame
-    if (BUSY.has(st.phase)) page.pending = out;
-    else if (st.phase === 'done' && out) showOutput(out);
+    if (st.phase === 'done' && out) showOutput(out);
   }
   $('reloading').hidden = !st.reloading;
   $('engine-line').textContent = [st.gpu_name || page.caps?.gpu, st.quant].filter(Boolean).join(' · ');
   updateHud(st);
   updateMemory(st);
   if (BUSY.has(st.phase) && out) $('out-name').textContent = '→ ' + out;
-  if (page.pending && out === page.pending) {
-    if (st.phase === 'done') {
-      page.pending = '';
-      showOutput(out);
-      loadHistory();
-    } else if (st.phase === 'failed') {
-      page.pending = '';
-      showError(st.error || 'render failed');
-    }
-  }
+  updateQueue(st);
   updateRender();
 }
 
@@ -628,6 +624,7 @@ async function poll() {
   try {
     const st = await getJson('/studio/state');
     applyState(st);
+    if (st.queue_version !== page.queueVersion) await loadQueue();
     if (st.frame_seq && st.frame_seq !== page.frameSeq) {
       page.frameSeq = st.frame_seq;
       if (BUSY.has(st.phase)) await paintFrame();
@@ -639,26 +636,89 @@ async function poll() {
   }
 }
 
-async function render() {
+async function render() { await enqueue(collectState()); }
+
+async function enqueue(state) {
   showError('');
   page.posting = true;
   updateRender();
   try {
     const res = await fetch('/studio/render', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(collectState()),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state),
     });
     const body = await res.json().catch(() => null);
     if (res.status !== 202) throw new Error(errorText(body, res.status));
-    page.pending = body.output;
-    page.phase = 'starting';
-    page.stepMark = null;
-    $('out-name').textContent = '→ ' + body.output;
   } catch (e) {
     showError(e.message);
   } finally {
     page.posting = false;
     updateRender();
   }
+}
+
+// ---------- queue ----------
+
+const LIVE = new Set(['running', 'stopping']);
+
+function weightsOf(s) { return JSON.stringify([s.checkpoint, s.quant, s.loras]); }  // a change between jobs reloads them
+
+function jobRow(job, reloads) {
+  const s = job.state;
+  const act = (label, title, run) => {
+    const button = el('button', { type: 'button', className: 'link', textContent: label, title });
+    button.addEventListener('click', run);
+    return button;
+  };
+  const drop = async () => {
+    const res = await fetch('/studio/queue/' + encodeURIComponent(job.id), { method: 'DELETE' });
+    if (!res.ok && res.status !== 404) showError(errorText(await res.json().catch(() => null), res.status));  // 404: it just ended
+  };
+  const acts = el('span', { className: 'acts' },
+    act('load', 'put these settings back on the page', () => restoreState(job)),
+    act('again', 'queue a copy with a new seed', () => enqueue({ ...s, seed: newSeed() })));
+  if (job.status !== 'stopping')
+    acts.append(job.status === 'running' ? act('stop', 'stop this render; the next job starts', drop)
+                                         : act('×', job.status === 'waiting' ? 'cancel this job' : 'remove from the list', drop));
+  const what = [(s.checkpoint || 'default weights').replace(/\.safetensors$/, ''), s.size || 'auto size',
+                s.frames === 1 ? 'still' : `${s.frames} frames`];
+  if (reloads) what.push('reloads weights');
+  const status = el('span', { className: 'status ' + (LIVE.has(job.status) ? 'v' : 'dim'), textContent: job.status });
+  if (job.status === 'running') status.id = 'job-progress';
+  const row = el('div', { className: 'job ' + job.status }, status,
+    el('span', { className: 'prompt', textContent: (s.prompt || '').replace(/\s+/g, ' ').slice(0, 300) || '(no prompt)', title: s.prompt || '' }),
+    acts, el('span', { className: 'what dim', textContent: what.join(' · ') }));
+  if (job.error) row.append(el('span', { className: 'err', textContent: job.error }));
+  return row;
+}
+
+async function loadQueue() {
+  const { version, jobs } = await getJson('/studio/queue');
+  page.queueVersion = version;
+  const shown = jobs.filter((j) => j.status !== 'done');  // finished renders move to the history
+  let previous = null;
+  $('jobs').replaceChildren(...shown.map((job) => {
+    const weights = weightsOf(job.state);
+    const row = jobRow(job, job.status === 'waiting' && previous !== null && previous !== weights);
+    if (LIVE.has(job.status) || job.status === 'waiting') previous = weights;
+    return row;
+  }));
+  $('queue-clear').hidden = !shown.some((j) => j.status === 'waiting');
+  const done = jobs.filter((j) => j.status === 'done');
+  const fresh = page.finished ? done.filter((j) => !page.finished.has(j.id)) : [];
+  page.finished = new Set(done.map((j) => j.id));
+  if (fresh.length) {
+    showOutput(fresh[0].output);  // the newest
+    loadHistory();
+  }
+}
+
+function updateQueue(st) {
+  const row = $('job-progress');
+  if (row) row.textContent = st.phase === 'waiting' ? 'next' : page.progress || 'running';
+  const n = st.agent_jobs || 0;
+  $('agent-jobs').hidden = !n;
+  $('agent-jobs').textContent = `${n} agent job${n === 1 ? '' : 's'} on this engine; renders take turns`;
+  $('queue').hidden = !n && !$('jobs').children.length;
 }
 
 // ---------- history ----------
@@ -718,13 +778,14 @@ function wire() {
   $('checkpoint').addEventListener('change', () => applyCheckpoint($('checkpoint').value, true));
   $('add-lora').addEventListener('click', () => addLora());
   $('template').addEventListener('change', insertTemplate);
-  $('reseed').addEventListener('click', () => { $('seed').value = Math.floor(Math.random() * 2 ** 31); });
+  $('reseed').addEventListener('click', () => { $('seed').value = newSeed(); });
+  $('queue-clear').addEventListener('click', () => fetch('/studio/queue', { method: 'DELETE' }));
   $('render').addEventListener('click', render);
 }
 
 async function init() {
   wire();
-  $('seed').value = Math.floor(Math.random() * 2 ** 31);
+  $('seed').value = newSeed();
   const [caps, models] = await Promise.all([
     getJson('/studio/caps').catch(() => ({})),
     getJson('/studio/models').catch(() => ({ checkpoints: [], loras: [] })),

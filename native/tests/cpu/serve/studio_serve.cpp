@@ -133,7 +133,7 @@ void test_studio_off() {
   cli::HttpServer server(std::move(off), "127.0.0.1", 0, 4);
   server.start();
   httplib::Client c("127.0.0.1", server.port());
-  for (const char* path : {"/studio", "/studio/state", "/studio/frame", "/studio/history"}) {
+  for (const char* path : {"/studio", "/studio/state", "/studio/frame", "/studio/history", "/studio/queue"}) {
     const auto res = c.Get(path);
     require(res && res->status == 404, std::string("studio disabled: 404 for ") + path);
   }
@@ -205,7 +205,7 @@ void test_studio_routes() {
   {
     const auto html = c.Get("/studio");
     require(html && html->status == 200 && html->get_header_value("Content-Type").starts_with("text/html"), "GET /studio html");
-    for (const char* id : {"id=\"render\"", "id=\"prompt\"", "id=\"refs\"", "id=\"preview\"", "id=\"memory\""})
+    for (const char* id : {"id=\"render\"", "id=\"prompt\"", "id=\"refs\"", "id=\"preview\"", "id=\"memory\"", "id=\"queue\""})
       require(html->body.find(id) != std::string::npos, std::string("studio page has ") + id);
     require(html->body.find("http://") == std::string::npos && html->body.find("https://") == std::string::npos,
             "studio page has no absolute URL, so it works offline");
@@ -276,7 +276,25 @@ void test_studio_routes() {
   {
     std::unique_lock<std::mutex> busy(engine_mu);
     require(post_render(c, page) == 202, "render while busy 202");
-    require(post_render(c, page) == 409, "a second studio render while one is pending: 409");
+    const auto second = c.Post("/studio/render", page.dump(), "application/json");
+    require(second && second->status == 202, "a second studio render is queued: 202");
+    const std::string id = json::parse(second->body)["id"].get<std::string>();
+    const json jobs = get_json(c, "/studio/queue", "queue")["jobs"];
+    require(jobs[1]["id"] == id && jobs[1]["status"] == "waiting" && jobs[1]["state"] == page, "GET /studio/queue lists it: " + jobs.dump());
+    const auto version = [&] { return get_json(c, "/studio/state", "state")["queue_version"].get<std::uint64_t>(); };
+    const std::uint64_t before = version();
+    const auto del = [&](const std::string& path, const httplib::Headers& h = {}) {
+      const auto res = c.Delete(path, h);
+      require(res != nullptr, "DELETE " + path + " answered");
+      return res->status;
+    };
+    require(del("/studio/queue/" + id, {{"Origin", "http://evil.example"}}) == 403, "foreign Origin on a queued job: 403");
+    require(del("/studio/queue", {{"Origin", "http://evil.example"}}) == 403, "foreign Origin on the queue: 403");
+    require(del("/studio/queue/" + id) == 204 && del("/studio/queue/" + id) == 404, "a waiting job is cancelled once");
+    require(version() > before, "/studio/state tells the page that the queue changed");
+    require(post_render(c, page) == 202 && del("/studio/queue") == 204, "DELETE /studio/queue clears the waiting jobs");
+    const json left = get_json(c, "/studio/queue", "queue");
+    for (const json& j : left["jobs"]) require(j["status"] != "waiting", "none is left waiting");
     poll_state(c, "waiting", "render behind a held lock");  // "starting" until the worker reaches the lock
     for (int i = 0; i < 5; ++i) {
       require(get_json(c, "/studio/state", "waiting")["phase"] == "waiting", "state shows waiting behind the engine lock");

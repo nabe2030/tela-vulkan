@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <optional>
 #include <cstring>
 #include <thread>
 #include <vector>
@@ -186,9 +187,14 @@ void test_turns() {
   }
   {  // agent events while a studio render waits go to agent_phase
     Hub hub;
+    std::mutex engine;
+    std::optional<Turn> agent(std::in_place, engine, &hub, false);
     hub.begin("c.mp4");
-    hub.wait();
-    hub.run(false);
+    std::optional<Turn> studio;
+    std::thread waiter([&] { studio.emplace(engine, &hub, true); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (hub.state(0, 0, 0)["phase"] != "waiting" && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
     tela_progress_event sample = event_of(TELA_STAGE_SAMPLE_START);
     sample.step = 3, sample.steps = 6;
     hub.observe(sample);
@@ -197,15 +203,16 @@ void test_turns() {
                    "agent progress shows as agent_phase while the studio waits");
     hub.observe(event_of(TELA_STAGE_DONE));
     check::require(hub.state(0, 0, 0)["phase"] == "waiting", "the agent's DONE does not finish the studio render");
-    hub.release();
-    hub.run(true);
+    agent.reset();
+    waiter.join();
     s = hub.state(0, 0, 0);
     check::require(s["phase"] == "starting" && s["step"] == 0 && s["owner"] == "studio" && s["agent_phase"] == "",
                    "the studio's turn starts clean");
   }
   {  // no studio render: an agent render moves the phase and is labelled as the agent's
     Hub hub;
-    hub.run(false);
+    std::mutex engine;
+    const Turn turn(engine, &hub, false);
     hub.observe(event_of(TELA_STAGE_ENCODE_START));
     const auto s = hub.state(0, 0, 0);
     check::require(s["phase"] == "encoding" && s["owner"] == "agent" && s["agent_phase"] == "encoding", "lone agent render");
@@ -221,7 +228,8 @@ void test_peak() {
   hub.begin("q.png");
   check::require(hub.state(0, 0, 0)["peak_mb"] == 0, "begin resets the peak");
   hub.peak(std::size_t(2) << 30);
-  hub.run(false);
+  std::mutex engine;
+  const Turn turn(engine, &hub, false);
   check::require(hub.state(0, 0, 0)["peak_mb"] == 0, "a new render resets the peak");
   hub.sample(std::size_t(5) << 30);
   hub.sample(std::size_t(4) << 30);
@@ -232,13 +240,15 @@ void test_peak() {
 
 void test_run_clears_blocks() {  // the page's "this render" box shows nothing stale from the last render
   Hub hub;
+  std::mutex engine;
+  std::optional<Turn> turn(std::in_place, engine, &hub, false);
   tela_progress_event ev = event_of(TELA_STAGE_SAMPLE_START);
   ev.resident_blocks = 40, ev.total_blocks = 50;
   hub.observe(ev);
   check::require(hub.state(0, 0, 0)["total_blocks"] == 50, "blocks from the render's events");
-  hub.release();
+  turn.reset();
   check::require(hub.state(0, 0, 0)["total_blocks"] == 50, "the last render's blocks stay after it ends");
-  hub.run(true);
+  turn.emplace(engine, &hub, true);
   const auto s = hub.state(0, 0, 0);
   check::require(s["total_blocks"] == 0 && s["streaming"] == false, "a new render starts with no blocks");
 }

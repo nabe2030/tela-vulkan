@@ -79,6 +79,11 @@
     </div>
     <div id="error" class="error" hidden></div>
 
+    <section class="box" id="queue" hidden><div class="lbl">Queue <button type="button" class="link" id="queue-clear" title="drop every waiting job; the running one goes on">clear waiting</button></div>
+      <div id="jobs"></div>
+      <div class="hint" id="agent-jobs" hidden></div>
+    </section>
+
     <details id="advanced"><summary>advanced</summary>
       <div class="adv-grid">
         <label>sampler <select data-opt="sampler"><option value="">preset</option><option>lcm</option><option>euler</option><option>piflow</option></select></label>

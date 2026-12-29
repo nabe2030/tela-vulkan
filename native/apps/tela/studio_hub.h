@@ -6,8 +6,11 @@
 #include <nlohmann/json.hpp>
 
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <functional>
 #include <mutex>
 #include <utility>
 #include <string>
@@ -24,6 +27,7 @@ enum class Phase : std::uint8_t {
   decoding,
   done,
   failed,
+  cancelled,  // the page stopped it
 };
 enum class Owner : std::uint8_t { none, studio, agent };  // whose render holds the engine's render lock
 
@@ -44,10 +48,16 @@ class Hub {
   void observe(const tela_progress_event& ev);
   void finish(const std::string& out_path);
   void fail(std::string message);
+  void cancelled();
   void reloading(bool on);
-  void wait();                    // the pending studio render found the render lock held
-  void run(bool is_studio);       // a render took the lock: events now describe it
-  void release();                 // the render lock is free again
+
+  void enter(std::unique_lock<std::mutex>& render, bool is_studio);  // in the order asked; throws if stopped meanwhile
+  void leave(std::unique_lock<std::mutex>& render) noexcept;
+
+  using Cancel = std::function<void()>;    // tela_cancel: stops whatever the engine is rendering
+  void stop_studio(const Cancel& cancel);  // the studio render started by begin(): in the engine, or still waiting for it
+  void repeat_stop(const Cancel& cancel);  // cancels again if a stop was asked for
+  void cancel_agent(const Cancel& cancel); // only if an agent's render holds the engine
   void peak(std::size_t bytes);   // the engine's peak device bytes for the render that just ended
   void sample(std::size_t held);  // a held-bytes reading mid-render: the peak so far, until peak() lands
 
@@ -57,10 +67,14 @@ class Hub {
  private:
   using Clock = std::chrono::steady_clock;
 
+  void run(bool is_studio);  // a render took the lock: events now describe it. Call with mu_ held
   void store_tiles(int tile_w, int tile_h, int count, std::vector<std::uint8_t> rgb);
   void preview_latent(const tela_progress_event& ev);
 
   mutable std::mutex mu_;
+  std::condition_variable turn_;
+  std::deque<std::uint64_t> tickets_;  // the render holding the lock first, then those waiting for it
+  std::uint64_t next_ticket_ = 1;
   std::chrono::milliseconds window_;
   Clock::time_point touched_{};
   bool has_touched_ = false;
@@ -71,7 +85,8 @@ class Hub {
   std::size_t peak_bytes_ = 0;
   int step_ = 0, steps_ = 0, block_ = 0, blocks_ = 0, resident_blocks_ = 0, total_blocks_ = 0, cc_ = 0;
   bool is_spark_ = false, is_reloading_ = false;
-  bool is_studio_ = false;  // between begin() and finish()/fail()
+  bool is_studio_ = false;  // between begin() and finish()/fail()/cancelled()
+  bool is_stopping_ = false;  // the page asked for that render to stop
   float spark_topk_ = 0.0f;
   double stage_ms_ = 0.0, encode_ms_ = -1.0, dit_ms_ = -1.0, decode_ms_ = -1.0;
   std::string quant_, gpu_name_, output_, error_;

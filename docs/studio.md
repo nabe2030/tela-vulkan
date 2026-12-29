@@ -1,6 +1,6 @@
 # tela studio
 
-A browser page for hand-driven renders: drop in references, write a prompt, pick weights and attention, press Render, and watch the sampler step by step. It is a thin client over the same engine `tela serve` runs; agents keep using the CLI or the HTTP API.
+A browser page for hand-driven renders: drop in references, write a prompt, pick weights and attention, press Render, and watch the sampler step by step. Further renders wait in a queue. It is a thin client over the same engine `tela serve` runs; agents keep using the CLI or the HTTP API.
 
 ![tela studio after a finished 512x512 Ref2VA render](assets/studio.png)
 
@@ -43,10 +43,29 @@ The agent routes (`/v1/*`, `/health`, `/free`) are unchanged.
 
 - **Outputs** use the CLI's auto-naming in `TELA_OUTPUT_DIR`, like `tela render` with no `-o`. Nothing is overwritten.
 - **References** you drop on the page are uploaded once and copied to `TELA_OUTPUT_DIR/.studio/refs/<content-hash>.<ext>`. Dropping the same file again reuses the copy.
-- Studio renders are not in `/v1/videos` and not in agents' job lists. They share the engine's render lock: if an agent's render is running, the page shows "waiting for agent job" and starts when it finishes.
+- Studio renders are not in `/v1/videos` and not in agents' job lists. They share the engine with agent renders; see [Queue](#queue).
 - There is no automatic cleanup. Deleting the output folder removes everything.
 - An upload may be up to 2 GiB, past `--max-body-mb`, and streams to disk as it arrives. Every other route keeps the `--max-body-mb` limit for a body that states its `Content-Length`; a chunked body is capped at 2 GiB while the studio is on, which only loopback clients can reach.
 - Seed 0 picks a random seed, as it does for `/v1` requests.
+
+## Queue
+
+Render always adds a job. The first one starts at once and the rest wait in the Queue box, in the order you added them. A job keeps its own copy of the prompt, references, settings and seed, so you can keep editing the page. The queue runs with the page closed.
+
+| Action | Effect |
+| :--- | :--- |
+| load | puts the job's settings back on the page |
+| again | queues a copy with a new seed |
+| × | cancels a waiting job, or removes a failed or cancelled one from the list |
+| stop | stops the running render at the next step; the next job starts |
+| clear waiting | drops every waiting job; the running one goes on |
+
+- A failed job stays in the list with its error, and the next one starts.
+- "reloads weights" marks a job whose checkpoint, precision or LoRAs differ from the job before it. Jobs are never reordered to avoid a reload.
+- Agent renders and studio renders take turns: each gets the GPU in the order it asked. Stopping a studio job never stops an agent's render.
+- The queue holds up to 100 waiting jobs and lives in memory. Closing `tela studio` drops the waiting jobs and the failed ones.
+
+The same actions are available over HTTP: `POST /studio/render`, `GET /studio/queue`, `DELETE /studio/queue/<id>` and `DELETE /studio/queue`.
 
 ## History
 

@@ -102,6 +102,14 @@ textarea { width: 100%; resize: vertical; }
 .t { width: 56px; text-align: right; }
 #out-name { word-break: break-all; }
 
+.job { display: grid; grid-template-columns: 80px minmax(0, 1fr) auto; gap: 0 10px; align-items: baseline; padding: 4px 0; }
+.job + .job { border-top: 1px dashed var(--line); }
+.job .prompt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job .acts { display: flex; gap: 10px; }
+.job.failed .status { color: var(--bad); }
+.job .what { grid-column: 2; font-size: 11px; }
+.job .err { grid-column: 2 / -1; color: var(--bad); white-space: pre-wrap; overflow-wrap: anywhere; }
+
 .history { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
 .thumb { position: relative; flex: 0 0 auto; width: 120px; cursor: pointer; }
 .thumb img, .thumb video { width: 120px; height: 80px; object-fit: cover; border-radius: 3px; border: 1px solid var(--line2); display: block; background: #1c1b1a; }
