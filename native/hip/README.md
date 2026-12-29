@@ -133,7 +133,7 @@ To build the general version for a supported GPU, pass `-DTELA_HIP_WMMA_GENERIC=
 
 1. Write `wmma_<family>.h` with the types and functions that the comment in `wmma.h` lists, and include it at the end of `wmma.h` for that family's targets. If the family keeps sums in another order, leave them in that order while adding and reorder them in `rows`, which each kernel calls after its last addition.
 2. Build with `native\hip\build.cmd -DCMAKE_HIP_ARCHITECTURES=<target>`.
-3. Run `ctest -R hip_wmma` first. `tests/l0/wmma.cu` checks every function of the interface on small matrices, so a wrong layout shows there and not as a broken picture. `hip_wmma_generic` is the same test on the general version.
+3. Run `ctest -R hip_wmma` first. `tests/l0/wmma.cu` checks every function of the interface on small matrices, so a wrong layout shows there and not as a broken picture. `hip_wmma_generic` is the same test on the general version. `hip_wmma_generic_sdot` and `hip_wmma_generic_nodot` run its int8 code for GPUs with fewer dot-product instructions.
 4. Run the full `cpu` and `l0` suites on the new GPU.
 
 The output on gfx1201 must stay the same. `attn/dense.cu` also uses the lane-broadcast instructions `row_share`, `row_xmask` and `permlane16` outside this interface; check those on a new family too. Memory size needs no code here: tela plans it at run time.

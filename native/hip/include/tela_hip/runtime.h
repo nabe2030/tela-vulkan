@@ -218,25 +218,18 @@ __host__ __device__ inline __hip_bfloat162 __floats2bfloat162_rn(float a, float 
 
 #define __trap() __builtin_trap()
 
-// CUDA's 4-way byte dot products (signed and unsigned overloads, as in CUDA): v_dot4 on gfx11/gfx12, wrapping (no
-// clamp) like dp4a.
+// CUDA's 4-way byte dot products (signed and unsigned overloads, as in CUDA), wrapping (no clamp) like dp4a. The
+// compiler turns these loops into v_dot4 where the GPU has it. Calling the v_dot4 builtins here instead made a 73-frame
+// Ref2VA render 2% slower on an RX 9070.
 __device__ __forceinline__ int __dp4a(int a, int b, int c) {
-#if defined(__gfx11__) || defined(__gfx12__)
-  return __builtin_amdgcn_sudot4(true, a, true, b, c, false);
-#else
 #pragma unroll
   for (int i = 0; i < 4; ++i) c += int(static_cast<signed char>(a >> (8 * i))) * int(static_cast<signed char>(b >> (8 * i)));
   return c;
-#endif
 }
 __device__ __forceinline__ unsigned __dp4a(unsigned a, unsigned b, unsigned c) {
-#if defined(__gfx11__) || defined(__gfx12__)
-  return __builtin_amdgcn_udot4(a, b, c, false);
-#else
 #pragma unroll
   for (int i = 0; i < 4; ++i) c += ((a >> (8 * i)) & 0xFFu) * ((b >> (8 * i)) & 0xFFu);
   return c;
-#endif
 }
 
 // Generic -> LDS (address space 3) 32-bit offset, the value PTX's cvta.to.shared produces.
