@@ -230,6 +230,41 @@ void test_sidecar_and_history(const fs::path& root) {
   fs::last_write_time(root / "hist/a.mp4", fs::last_write_time(root / "hist/b.mp4") - std::chrono::hours(1));
   check::require(store.history()[0]["name"] == "b.mp4", "newest first");
   check::require(store.history(1).size() == 1, "limit");
+
+  store.write_sidecar(root / "hist/b.mp4", s, 12.5);
+  h = store.history();
+  check::require(h[0]["seconds"] == 12.5 && h[0]["state"] == s && h[1]["seconds"] == 0.0, "render time, kept out of the page state");
+  const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  const std::int64_t age = now - h[1]["date"].get<std::int64_t>();
+  check::require(h[0]["status"] == "done" && age >= 3595 && age <= 3700, "date in unix seconds: " + std::to_string(age));
+}
+
+void test_jobs_without_output(const fs::path& root) {
+  Store store(root / "jobs");
+  const json s = state_with({"deadbeefdeadbeef"});
+  store.write_job("job-12", {{"status", "failed"}, {"error", "out of memory"}, {"state", s}, {"seconds", 3.0}});
+  const json h = store.history();
+  check::require(h.size() == 1 && h[0]["name"] == "job-12" && h[0]["status"] == "failed" && h[0]["error"] == "out of memory" &&
+                     h[0]["state"] == s && h[0]["missing_refs"].size() == 1 && !h[0].contains("output"), "a failed job is listed: " + h.dump());
+  check::require(!check::error_of([&] { store.write_job("../x", json::object()); }).empty(), "job ids are never paths");
+  check::require(!store.remove_job("job-../../refs/index") && !store.remove_job("a.mp4") && !store.remove_job("job-13"), "only known jobs");
+  check::require(store.remove_job("job-12") && store.history().empty(), "a failed job is removed");
+}
+
+void test_saved_queue(const fs::path& root) {
+  Store store(root / "saved");
+  check::require(store.load_queue() == json::array(), "no queue file yet");
+  touch(root / "saved/full.png");
+  std::ofstream(root / "saved/empty.png").close();
+  std::ofstream(root / "outside.png").close();
+  const json s = state_with();
+  store.save_queue({{{"id", "job-1"}, {"output", "full.png"}, {"state", s}}, {{"id", "job-2"}, {"output", "empty.png"}, {"state", s}},
+                    {{"id", "job-3"}, {"output", "../outside.png"}, {"state", s}}, {{"id", "job-4"}}});
+  check::require(store.load_queue().size() == 3, "entries without a page state are dropped");
+  check::require(fs::exists(root / "saved/full.png") && fs::exists(root / "outside.png") && !fs::exists(root / "saved/empty.png"),
+                 "only an empty reserved output is removed");
+  std::ofstream(root / "saved/.studio/queue.json") << "{broken";
+  check::require(store.load_queue() == json::array(), "a corrupt queue file is ignored");
 }
 
 void test_remove_keeps_refs(const fs::path& root) {
@@ -279,6 +314,8 @@ int main() {
     test_to_spec_policy(root);
     test_to_spec_missing_ref(root);
     test_sidecar_and_history(root);
+    test_jobs_without_output(root);
+    test_saved_queue(root);
     test_remove_keeps_refs(root);
     test_reserve_output(root);
   });

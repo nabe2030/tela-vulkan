@@ -635,7 +635,7 @@ if(UNIX AND NOT APPLE)
   set_target_properties(tela_w4a4 PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
 endif()
 
-# tela-rocm: serve/studio.cpp and studio_*.cpp are tela studio: its /studio/* routes, hub and store.
+# tela-rocm: serve/studio.cpp and studio_*.cpp are tela studio: its /studio/* routes, hub, queue and store.
 add_library(tela_cli_support STATIC
   apps/tela/decode.cpp
   apps/tela/render_spec.cpp
@@ -648,6 +648,7 @@ add_library(tela_cli_support STATIC
   apps/tela/preview.cpp
   apps/tela/serve/studio.cpp
   apps/tela/studio_hub.cpp
+  apps/tela/studio_queue.cpp
   apps/tela/studio_store.cpp
 )
 target_include_directories(tela_cli_support PUBLIC ${PROJECT_SOURCE_DIR}/apps/tela)
@@ -867,6 +868,7 @@ if(TELA_TESTS)
   tela_add_test(cpu engine_switch_cpu tests/cpu/engine/engine_switch_cpu.cpp tela_engine_util)
   # tela-rocm: tela studio's hub, store and routes live in tela_cli_support.
   tela_add_test(cpu studio_hub tests/cpu/serve/studio_hub.cpp tela_cli_support)
+  tela_add_test(cpu studio_queue tests/cpu/serve/studio_queue.cpp tela_cli_support)
   tela_add_test(cpu studio_store tests/cpu/serve/studio_store.cpp tela_cli_support)
   tela_add_test(cpu studio_serve tests/cpu/serve/studio_serve.cpp tela_cli_support)
   tela_add_test(cpu gpu_pick tests/cpu/gpu/gpu_pick.cpp tela_gpu tela_engine)
@@ -1059,6 +1061,7 @@ if(TELA_TESTS)
     stack_headroom
     streaming_video_io
     studio_hub
+    studio_queue
     studio_store
     tokenizer_cpu_topology_cgroup
     tokenizer_encode_pool_threads_matrix

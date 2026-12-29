@@ -501,6 +501,7 @@ serve_detail::ServerCore::ServerCore(RenderBackend b, std::string h, int p, int 
   http.set_write_timeout(300, 0);
   http.set_keep_alive_timeout(15);
   http.set_keep_alive_max_count(100);
+  start_studio();  // tela-rocm
   register_routes();
 
   if (p == 0) {
@@ -536,11 +537,12 @@ void serve_detail::ServerCore::stop() noexcept {
   jobs_cv.notify_all();
   events_cv.notify_all();
   idle_cv.notify_all();
+  if (studio_queue) studio_queue->request_stop();  // tela-rocm: before the cancel, or the next studio job would start
   if (backend.cancel) { try { backend.cancel(); } catch (...) {} }
   http.stop();
   if (listen_thread.joinable() && listen_thread.get_id() != std::this_thread::get_id()) listen_thread.join();
   stop_worker();
-  stop_studio();  // tela-rocm
+  if (studio_queue) studio_queue->join();  // tela-rocm
   if (owns_work_dir) { std::error_code ec; fs::remove_all(work_dir, ec); }
 }
 

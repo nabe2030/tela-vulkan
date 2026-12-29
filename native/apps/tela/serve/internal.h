@@ -4,6 +4,7 @@
 #include "core/admission.h"
 #include "serve.h"
 #include "shots.h"
+#include "studio_queue.h"  // tela-rocm
 
 #include <httplib.h>
 
@@ -189,14 +190,12 @@ struct ServerCore {
   void run_video_worker();
   void stop_worker() noexcept;
 
-  std::mutex studio_mu;  // tela-rocm: serve/studio.cpp; one studio render at a time, on studio_worker
-  std::thread studio_worker;
-  bool is_studio_busy = false, is_studio_stopped = false;
+  std::unique_ptr<studio::Queue> studio_queue;  // tela-rocm: serve/studio.cpp; null unless tela studio is enabled
+  void start_studio();
   void handle_studio(const httplib::Request& req, httplib::Response& res);
   using StudioFeed = std::function<bool(const httplib::ContentReceiver&)>;  // studio::Store::Feed: pushes the body
   void handle_studio_upload(const httplib::Request& req, httplib::Response& res, const StudioFeed& feed);
   void studio_render(const httplib::Request& req, httplib::Response& res);
-  void stop_studio() noexcept;
 };
 
 struct SyncRenderGuard {

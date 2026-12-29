@@ -213,7 +213,11 @@ void serve_detail::ServerCore::handle_studio(const httplib::Request& req, httpli
     if (path == "/studio/studio.css") return send_asset(res, k_studio_studio_css, k_studio_studio_css_size, "text/css; charset=utf-8");
     if (path == "/studio/state") {
       const auto [free_mb, total_mb] = backend.vram_mb ? backend.vram_mb() : std::pair<std::uint64_t, std::uint64_t>{0, 0};
-      return send_json(res, 200, hub.state(free_mb, total_mb, backend.vram_held ? backend.vram_held() : 0));
+      json state = hub.state(free_mb, total_mb, backend.vram_held ? backend.vram_held() : 0);
+      state["queue_version"] = studio_queue->version();  // the page fetches /studio/queue when this changes
+      const auto [queued, running] = count_active_jobs();
+      state["agent_jobs"] = queued + running;
+      return send_json(res, 200, state);
     }
     if (path == "/studio/frame") return send_frame(res, hub.frame());
     if (path == "/studio/caps") {  // the page preselects the checkpoint the engine was opened with
@@ -231,11 +235,34 @@ void serve_detail::ServerCore::handle_studio(const httplib::Request& req, httpli
       return send_json(res, 200, {{"checkpoints", std::move(checkpoints)}, {"loras", list_loras(roots)}});
     }
     if (path == "/studio/history") return send_json(res, 200, store.history());
+    if (path == "/studio/queue") return send_json(res, 200, studio_queue->list());
     if (path.starts_with("/studio/output/")) return send_output(res, store, std::string_view(path).substr(15));
   }
   if (req.method == "POST" && path == "/studio/render") return studio_render(req, res);
+  if (req.method == "POST" && path == "/studio/queue/resume") {
+    if (!ready.load(std::memory_order_acquire) || draining.load(std::memory_order_acquire))
+      return send_json(res, 503, openai_error(503, "the engine is still loading"));
+    studio_queue->resume();
+    return send_no_content(res);
+  }
+  for (const auto& [suffix, by] : {std::pair<std::string_view, int>{"/up", -1}, {"/down", 1}}) {
+    if (req.method != "POST" || !path.starts_with("/studio/queue/") || !path.ends_with(suffix)) continue;
+    const std::string id = path.substr(14, path.size() - 14 - suffix.size());
+    if (!studio_queue->move(id, by)) return send_json(res, 404, openai_error(404, "no waiting studio job " + id, "id"));
+    return send_no_content(res);
+  }
+  if (req.method == "DELETE" && path == "/studio/queue") {
+    studio_queue->clear_waiting();
+    return send_no_content(res);
+  }
+  if (req.method == "DELETE" && path.starts_with("/studio/queue/")) {
+    const std::string id = path.substr(14);
+    if (!studio_queue->remove(id)) return send_json(res, 404, openai_error(404, "no studio job " + id, "id"));
+    return send_no_content(res);
+  }
   if (req.method == "DELETE" && path.starts_with("/studio/history/")) {
-    store.remove(bare_name(std::string_view(path).substr(16)));
+    const std::string name = bare_name(std::string_view(path).substr(16));
+    if (!store.remove_job(name)) store.remove(name);
     return send_no_content(res);
   }
   send_json(res, 404, openai_error(404, "no route for " + req.method + " " + req.path));
@@ -273,57 +300,18 @@ void serve_detail::ServerCore::studio_render(const httplib::Request& req, httpli
   if (state.is_discarded() || !state.is_object()) throw BadRequest("page state must be a JSON object", "state");
   if (!ready.load(std::memory_order_acquire) || draining.load(std::memory_order_acquire))
     return send_json(res, 503, openai_error(503, "the engine is still loading"));
-  studio::Store& store = *backend.store;
-  studio::Hub& hub = *backend.hub;
-
-  std::lock_guard<std::mutex> lock(studio_mu);
-  if (is_studio_stopped) return send_json(res, 503, openai_error(503, "server is shutting down"));
-  if (is_studio_busy) return send_json(res, 409, openai_error(409, "a studio render is already running"));
-  output_name::ReservedPath reserved = store.reserve_output(state);
-  RenderSpec spec = studio::to_spec(state, store, reserved.path());  // bad input: 400, the empty file is removed
-  const std::string name = reserved.path().filename().string();
-
-  if (studio_worker.joinable()) studio_worker.join();  // not busy, so the previous worker is past its last lock
-  hub.begin(name);  // before the 202, so the next poll cannot read the previous render's phase
-  is_studio_busy = true;
-  try {
-    studio_worker = std::thread([this, &store, &hub, spec = std::move(spec), state = std::move(state),
-                                 reserved = std::move(reserved)]() mutable {
-      const std::string out = reserved.path().string();
-      std::optional<std::string> error;
-      try {
-        if (!backend.render) throw std::runtime_error("render backend not configured");
-        (void)backend.render(spec, {});
-        renders.fetch_add(1, std::memory_order_relaxed);
-        store.write_sidecar(reserved.path(), state);
-        reserved.commit();
-      } catch (const std::exception& e) {
-        error = e.what();
-      } catch (...) {
-        error = "render failed";
-      }
-      reserved = {};  // an uncommitted reservation removes its empty file before the next render may start
-      std::lock_guard<std::mutex> done(studio_mu);
-      is_studio_busy = false;  // before done/failed shows, so a render posted on that phase gets 202
-      if (error) hub.fail(std::move(*error));
-      else hub.finish(out);
-    });
-  } catch (const std::system_error& e) {
-    is_studio_busy = false;
-    hub.fail(e.what());
-    throw;
-  }
-  send_json(res, 202, {{"output", name}});
+  send_json(res, 202, studio_queue->add(std::move(state)));
 }
 
-void serve_detail::ServerCore::stop_studio() noexcept {
-  std::thread running;
-  {
-    std::lock_guard<std::mutex> lk(studio_mu);
-    is_studio_stopped = true;
-    running = std::move(studio_worker);
-  }
-  if (running.joinable()) running.join();  // stop() cancelled the engine first, so the render ends at its next check
+void serve_detail::ServerCore::start_studio() {
+  if (!backend.hub || !backend.store) return;
+  studio_queue = std::make_unique<studio::Queue>(*backend.store, *backend.hub, studio::Queue::Backend{
+      .render = [this](const RenderSpec& spec, const ProgressFn& on_progress) {
+        if (!backend.render) throw std::runtime_error("render backend not configured");
+        (void)backend.render(spec, on_progress);
+        renders.fetch_add(1, std::memory_order_relaxed);
+      },
+      .cancel = backend.cancel});
 }
 
 }

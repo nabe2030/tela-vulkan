@@ -1,6 +1,6 @@
 # tela studio
 
-A browser page for hand-driven renders: drop in references, write a prompt, pick weights and attention, press Render, and watch the sampler step by step. It is a thin client over the same engine `tela serve` runs; agents keep using the CLI or the HTTP API.
+A browser page for hand-driven renders: drop in references, write a prompt, pick weights and attention, press Render, and watch the sampler step by step. Further renders wait in a queue. It is a thin client over the same engine `tela serve` runs; agents keep using the CLI or the HTTP API.
 
 ![tela studio after a finished 512x512 Ref2VA render](assets/studio.png)
 
@@ -43,17 +43,53 @@ The agent routes (`/v1/*`, `/health`, `/free`) are unchanged.
 
 - **Outputs** use the CLI's auto-naming in `TELA_OUTPUT_DIR`, like `tela render` with no `-o`. Nothing is overwritten.
 - **References** you drop on the page are uploaded once and copied to `TELA_OUTPUT_DIR/.studio/refs/<content-hash>.<ext>`. Dropping the same file again reuses the copy.
-- Studio renders are not in `/v1/videos` and not in agents' job lists. They share the engine's render lock: if an agent's render is running, the page shows "waiting for agent job" and starts when it finishes.
+- Studio renders are not in `/v1/videos` and not in agents' job lists. They share the engine with agent renders; see [Queue](#queue).
 - There is no automatic cleanup. Deleting the output folder removes everything.
 - An upload may be up to 2 GiB, past `--max-body-mb`, and streams to disk as it arrives. Every other route keeps the `--max-body-mb` limit for a body that states its `Content-Length`; a chunked body is capped at 2 GiB while the studio is on, which only loopback clients can reach.
 - Seed 0 picks a random seed, as it does for `/v1` requests.
 
+## Queue
+
+Render always adds a job. The first one starts at once and the rest wait in the Queue box, in the order you added them. A job keeps its own copy of the prompt, references, settings and seed, so you can keep editing the page. The queue runs with the page closed.
+
+| Action | Effect |
+| :--- | :--- |
+| load | puts the job's settings back on the page |
+| again | queues a copy with a new seed |
+| ↑ ↓ | moves a waiting job earlier or later |
+| × | cancels a waiting job |
+| stop | stops the running render at the next step; the next job starts |
+| clear waiting | drops every waiting job; the running one goes on |
+
+- When a job fails, the page shows its error, the job moves to the [history](#history) and the next one starts. A stopped job moves there too.
+- "reloads weights" marks a job whose checkpoint, precision or LoRAs differ from the job before it. Jobs are never reordered on their own to avoid a reload.
+- Agent renders and studio renders take turns: each gets the GPU in the order it asked. Stopping a studio job never stops an agent's render.
+- The queue holds up to 100 waiting jobs.
+- Waiting jobs are saved in `TELA_OUTPUT_DIR/.studio/queue.json`. After a restart they come back paused, together with a render that was cut off, and run once you press "Start them". Until then, new jobs wait behind them.
+- Run one studio per `TELA_OUTPUT_DIR`. Two would overwrite each other's saved queue.
+
+The same actions are available over HTTP: `POST /studio/render`, `GET /studio/queue`, `DELETE /studio/queue/<id>`, `DELETE /studio/queue`, `POST /studio/queue/<id>/up`, `POST /studio/queue/<id>/down` and `POST /studio/queue/resume`.
+
 ## History
 
-Every finished render writes a sidecar, `<output>.studio.json`, next to the file. It holds the exact page state: prompt, reference ids and sizes, settings and seed. The strip under the preview lists the outputs in `TELA_OUTPUT_DIR` that have a sidecar, newest first. Clicking one restores that state, so you can change one setting and render again.
+Every finished render writes a sidecar, `<output>.studio.json`, next to the file. It holds the exact page state: prompt, reference ids and sizes, settings and seed. It also holds the render time, which includes loading weights. The History box lists the outputs in `TELA_OUTPUT_DIR` that have a sidecar, newest first, with their prompt, settings, seed, date and render time.
+
+| Action | Effect |
+| :--- | :--- |
+| thumbnail | shows the result in the preview and restores its settings |
+| open | opens the result at full size in a new tab |
+| load | restores the settings only |
+| again | queues a copy with a new seed |
+| retry | queues a failed or cancelled job again with the same seed |
+| × | deletes the output and its sidecar, or removes a failed or cancelled job |
+
+Failed and cancelled jobs are listed with their error. They have no output, so each one is a small file in `TELA_OUTPUT_DIR/.studio/jobs/`. A waiting job that you cancel is not kept.
+
+Search finds entries whose prompt contains every word. The menus filter by checkpoint, stills or videos, and status. The newest 500 entries are searched.
 
 - Renders made outside the studio have no sidecar and are not listed.
-- The delete action on an item removes the output and its sidecar, but not the shared references.
+- Deleting an item never deletes the shared references.
+- Renders from before this version show no render time.
 - If a reference's copy under `.studio/refs/` is gone, the item is listed with that reference marked missing.
 
 ## Memory panel

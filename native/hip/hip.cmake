@@ -429,7 +429,7 @@ if(WIN32)
 endif()
 add_library(httplib::httplib ALIAS tela_httplib)
 
-# serve/studio.cpp and studio_*.cpp are tela studio: its /studio/* routes, hub and store.
+# serve/studio.cpp and studio_*.cpp are tela studio: its /studio/* routes, hub, queue and store.
 add_library(tela_cli_support STATIC
   apps/tela/decode.cpp
   apps/tela/render_spec.cpp
@@ -442,6 +442,7 @@ add_library(tela_cli_support STATIC
   apps/tela/preview.cpp
   apps/tela/serve/studio.cpp
   apps/tela/studio_hub.cpp
+  apps/tela/studio_queue.cpp
   apps/tela/studio_store.cpp
 )
 target_include_directories(tela_cli_support PUBLIC ${PROJECT_SOURCE_DIR}/apps/tela)
@@ -563,6 +564,7 @@ if(TELA_TESTS)
   add_dependencies(test_serve_auth tela-cli)
   tela_add_test(cpu engine_switch_cpu tests/cpu/engine/engine_switch_cpu.cpp tela_engine_util)
   tela_add_test(cpu studio_hub tests/cpu/serve/studio_hub.cpp tela_cli_support)
+  tela_add_test(cpu studio_queue tests/cpu/serve/studio_queue.cpp tela_cli_support)
   tela_add_test(cpu studio_store tests/cpu/serve/studio_store.cpp tela_cli_support)
   tela_add_test(cpu studio_serve tests/cpu/serve/studio_serve.cpp tela_cli_support)
   tela_add_test(cpu gpu_pick tests/cpu/gpu/gpu_pick.cpp tela_gpu tela_engine)

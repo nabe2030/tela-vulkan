@@ -79,6 +79,12 @@
     </div>
     <div id="error" class="error" hidden></div>
 
+    <section class="box" id="queue" hidden><div class="lbl">Queue <button type="button" class="link" id="queue-clear" title="drop every waiting job; the running one goes on">clear waiting</button></div>
+      <div class="paused" id="paused" hidden>These jobs are from your last session. <button type="button" class="go small" id="resume">Start them</button></div>
+      <div id="jobs"></div>
+      <div class="hint" id="agent-jobs" hidden></div>
+    </section>
+
     <details id="advanced"><summary>advanced</summary>
       <div class="adv-grid">
         <label>sampler <select data-opt="sampler"><option value="">preset</option><option>lcm</option><option>euler</option><option>piflow</option></select></label>
@@ -106,7 +112,15 @@
     </div>
 
     <section class="box"><div class="lbl">History</div>
+      <div class="filters">
+        <input type="search" id="find" placeholder="search prompts" spellcheck="false" aria-label="search prompts">
+        <select id="find-checkpoint" aria-label="checkpoint"><option value="">every checkpoint</option></select>
+        <select id="find-kind" aria-label="kind"><option value="">stills and videos</option><option value="still">stills</option><option value="video">videos</option></select>
+        <select id="find-status" aria-label="status"><option value="">any status</option><option>done</option><option>failed</option><option>cancelled</option></select>
+        <span class="dim" id="found"></span>
+      </div>
       <div id="history" class="history"><span class="dim">no studio renders yet</span></div>
+      <button type="button" class="link" id="more" hidden>show more</button>
     </section>
   </main>
 </div>
