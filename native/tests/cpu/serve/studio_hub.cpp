@@ -190,8 +190,12 @@ void test_turns() {
     std::mutex engine;
     std::optional<Turn> agent(std::in_place, engine, &hub, false);
     hub.begin("c.mp4");
-    std::optional<Turn> studio;
-    std::thread waiter([&] { studio.emplace(engine, &hub, true); });
+    std::atomic<bool> is_studio_in{false}, is_studio_go{false};
+    std::thread studio([&] {
+      const Turn turn(engine, &hub, true);
+      is_studio_in = true;
+      while (!is_studio_go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (hub.state(0, 0, 0)["phase"] != "waiting" && std::chrono::steady_clock::now() < deadline)
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -204,8 +208,10 @@ void test_turns() {
     hub.observe(event_of(TELA_STAGE_DONE));
     check::require(hub.state(0, 0, 0)["phase"] == "waiting", "the agent's DONE does not finish the studio render");
     agent.reset();
-    waiter.join();
+    while (!is_studio_in) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     s = hub.state(0, 0, 0);
+    is_studio_go = true;
+    studio.join();
     check::require(s["phase"] == "starting" && s["step"] == 0 && s["owner"] == "studio" && s["agent_phase"] == "",
                    "the studio's turn starts clean");
   }
