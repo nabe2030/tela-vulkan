@@ -7,10 +7,12 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <atomic>
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -47,6 +49,16 @@ std::string num(double v) {  // shortest round-trip form: 1.0 -> "1", 0.75 -> "0
 
 bool is_id(std::string_view id) {  // lowercase hex only, so ref_path cannot walk out of refs/
   return id.size() == 16 && std::all_of(id.begin(), id.end(), [](unsigned char c) { return std::isxdigit(c) && !std::isupper(c); });
+}
+
+bool is_job_id(std::string_view id) {  // job-<digits>, as Queue numbers them: never a path
+  return id.size() > 4 && id.starts_with("job-") &&
+         std::all_of(id.begin() + 4, id.end(), [](unsigned char c) { return std::isdigit(c); });
+}
+
+std::int64_t unix_seconds(fs::file_time_type t) {  // not every standard library has clock_cast
+  const auto age = std::chrono::duration_cast<std::chrono::seconds>(fs::file_time_type::clock::now() - t);
+  return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch() - age).count();
 }
 
 fs::path sidecar_of(fs::path output) { return output += k_sidecar_ext; }
@@ -114,8 +126,9 @@ json read_json(const fs::path& path) {
 
 }
 
-Store::Store(fs::path output_dir) : dir_(std::move(output_dir)), refs_(dir_ / ".studio" / "refs") {
+Store::Store(fs::path output_dir) : dir_(std::move(output_dir)), refs_(dir_ / ".studio" / "refs"), jobs_(dir_ / ".studio" / "jobs") {
   fs::create_directories(refs_);
+  fs::create_directories(jobs_);
 }
 
 std::pair<std::string, std::string> Store::put_ref(std::string_view filename, std::uint64_t size, const Feed& feed) {
@@ -199,34 +212,86 @@ output_name::ReservedPath Store::reserve_output(const json& s) const {
   return output_name::reserve(output_name::Spec{.output = dir_}, f);  // a directory: auto-name, .png when frames == 1
 }
 
-void Store::write_sidecar(const fs::path& output, const json& page_state) const {
+void Store::write_sidecar(const fs::path& output, json page_state, double seconds) const {
+  if (seconds > 0) page_state["render"] = {{"seconds", seconds}};
   write_atomic(sidecar_of(output), page_state.dump(2));
 }
 
 json Store::history(int limit) const {
-  std::vector<std::pair<fs::file_time_type, fs::path>> found;
+  struct Item {
+    fs::file_time_type time;
+    fs::path path;
+    bool is_job;
+  };
+  std::vector<Item> found;
   std::error_code ec;
   for (const fs::directory_entry& e : fs::directory_iterator(dir_, ec)) {
     if (!e.is_regular_file(ec) || e.path().string().ends_with(k_sidecar_ext)) continue;
-    if (!fs::exists(sidecar_of(e.path()), ec)) continue;
-    found.emplace_back(e.last_write_time(ec), e.path());
+    if (fs::exists(sidecar_of(e.path()), ec)) found.push_back({e.last_write_time(ec), e.path(), false});
   }
-  std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  for (const fs::directory_entry& e : fs::directory_iterator(jobs_, ec))
+    if (is_job_id(e.path().stem().string()) && e.path().extension() == ".json") found.push_back({e.last_write_time(ec), e.path(), true});
+  std::sort(found.begin(), found.end(), [](const Item& a, const Item& b) { return a.time > b.time; });
+
+  std::set<std::string> refs;
+  for (const fs::directory_entry& e : fs::directory_iterator(refs_, ec)) refs.insert(e.path().stem().string());
   json out = json::array();
-  for (const auto& [time, path] : found) {
+  for (const Item& item : found) {
     if (int(out.size()) >= limit) break;
-    json state = read_json(sidecar_of(path));
-    if (!state.is_object()) continue;  // corrupt sidecar: not listed
+    json entry = {{"date", unix_seconds(item.time)}, {"seconds", 0.0}, {"error", ""}};
+    json state = read_json(item.is_job ? item.path : sidecar_of(item.path));
+    if (!state.is_object()) continue;  // corrupt: not listed
+    if (item.is_job) {
+      json job = std::move(state);
+      state = job.value("state", json());
+      if (!state.is_object()) continue;
+      for (const char* key : {"status", "error", "seconds"})
+        if (job.contains(key)) entry[key] = job[key];
+      entry["name"] = item.path.stem().string();
+    } else {
+      const std::string name = item.path.filename().string();
+      entry.update({{"name", name}, {"output", item.path.string()}, {"thumb_frame", name}, {"status", "done"}});
+      if (state.contains("render") && state["render"].is_object()) entry["seconds"] = state["render"].value("seconds", 0.0);
+      state.erase("render");
+    }
     json missing = json::array();
     const auto check = [&](const std::string& id) {
-      if (!id.empty() && ref_path(id).empty() && std::find(missing.begin(), missing.end(), id) == missing.end()) missing.push_back(id);
+      if (!id.empty() && !refs.contains(id) && std::find(missing.begin(), missing.end(), id) == missing.end()) missing.push_back(id);
     };
     if (state.contains("refs") && state["refs"].is_array())
       for (const json& r : state["refs"]) check(r.value("id", std::string{}));
     check(state.value("first_frame", std::string{}));
     check(state.value("last_frame", std::string{}));
-    out.push_back({{"name", path.filename().string()}, {"output", path.string()},
-                   {"thumb_frame", path.filename().string()}, {"state", std::move(state)}, {"missing_refs", std::move(missing)}});
+    entry["state"] = std::move(state);
+    entry["missing_refs"] = std::move(missing);
+    out.push_back(std::move(entry));
+  }
+  return out;
+}
+
+void Store::write_job(const std::string& id, const json& job) const {
+  if (!is_job_id(id)) throw std::runtime_error("invalid studio job id " + id);
+  write_atomic(jobs_ / (id + ".json"), job.dump(2));
+}
+
+bool Store::remove_job(std::string_view id) const {
+  std::error_code ec;
+  return is_job_id(id) && fs::remove(jobs_ / (std::string(id) + ".json"), ec);
+}
+
+void Store::save_queue(const json& jobs) const { write_atomic(dir_ / ".studio" / "queue.json", jobs.dump()); }
+
+json Store::load_queue() const {
+  json jobs = read_json(dir_ / ".studio" / "queue.json");
+  json out = json::array();
+  if (!jobs.is_array()) return out;
+  for (json& j : jobs) {
+    if (!j.is_object() || !j.contains("state") || !j["state"].is_object()) continue;
+    const fs::path name = j.contains("output") && j["output"].is_string() ? parse::path_from_utf8(j["output"].get<std::string>()) : fs::path();
+    std::error_code ec;
+    if (!name.empty() && name.filename() == name && fs::is_regular_file(dir_ / name, ec) && fs::file_size(dir_ / name, ec) == 0 && !ec)
+      fs::remove(dir_ / name, ec);
+    out.push_back(std::move(j));
   }
   return out;
 }

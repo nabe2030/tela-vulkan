@@ -29,13 +29,18 @@ class Store {  // uploaded refs (deduplicated by content hash), render sidecars 
       std::string_view filename, std::uint64_t size, const Feed& feed);  // {id, kind}, kind: picture|video|audio
   std::filesystem::path ref_path(std::string_view id) const;  // empty if missing
   output_name::ReservedPath reserve_output(const nlohmann::json& page_state) const;
-  void write_sidecar(const std::filesystem::path& output, const nlohmann::json& page_state) const;
-  nlohmann::json history(int limit = 200) const;  // newest first: [{name, output, thumb_frame, state, missing_refs}]
+  void write_sidecar(const std::filesystem::path& output, nlohmann::json page_state, double seconds = 0) const;
+  nlohmann::json history(int limit = 500) const;  // newest first; finished renders and the jobs write_job() kept
   void remove(std::string_view output_name) const;  // output + sidecar, never refs
+
+  void write_job(const std::string& id, const nlohmann::json& job) const;  // a job with no output: {status, error, state, seconds}
+  bool remove_job(std::string_view id) const;  // false: no such job
+  void save_queue(const nlohmann::json& jobs) const;  // [{id, output, state}]
+  nlohmann::json load_queue() const;  // an array; also removes the empty outputs a crash left reserved
   const std::filesystem::path& dir() const noexcept { return dir_; }
 
  private:
-  std::filesystem::path dir_, refs_;
+  std::filesystem::path dir_, refs_, jobs_;
   mutable std::mutex index_mu_;
 };
 

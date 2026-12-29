@@ -15,6 +15,8 @@ const EXT_KIND = {
   wav: 'audio', mp3: 'audio', flac: 'audio', ogg: 'audio', m4a: 'audio',
 };
 
+const SHOWN_STEP = 30;  // history entries drawn at first, and added by "show more"
+
 const page = {
   caps: null,
   models: { checkpoints: [], loras: [] },
@@ -23,8 +25,10 @@ const page = {
   names: loadNames(),                          // ref id -> original file name, for chip labels after a reload
   phase: 'idle',
   phaseIndex: 0,
+  paused: false,                               // the waiting jobs are from an earlier session
   queueVersion: -1,                            // of the /studio/queue answer on display
-  finished: null,                              // ids of the done jobs already shown; null until the first queue answer
+  finished: null,                              // ids of the ended jobs already shown; null until the first queue answer
+  history: [], limit: SHOWN_STEP,              // every entry, and how many of the matching ones are drawn
   progress: '',                                // the HUD's step text, repeated on the running job's row
   shown: '',                                   // output name on display in #preview
   frameSeq: -1,                                // -1 until the first poll
@@ -598,7 +602,7 @@ function updateRender() {
   const missing = refs.some((r) => r.status === 'missing');
   const uploading = refs.some((r) => r.status === 'uploading');
   button.disabled = page.posting || missing || uploading;
-  button.textContent = missing ? 'missing reference' : uploading ? 'uploading...' : busy ? 'Add to queue ▸' : 'Render ▸';
+  button.textContent = missing ? 'missing reference' : uploading ? 'uploading...' : busy || page.paused ? 'Add to queue ▸' : 'Render ▸';
 }
 
 function applyState(st) {
@@ -660,6 +664,12 @@ async function enqueue(state) {
 
 const LIVE = new Set(['running', 'stopping']);
 
+function checkpointLabel(name) { return name.replace(/\.safetensors$/, ''); }
+function shortPrompt(s) { return (s.prompt || '').replace(/\s+/g, ' ').slice(0, 300) || '(no prompt)'; }
+function describe(s) {
+  return [checkpointLabel(s.checkpoint || 'default weights'), s.size || 'auto size', s.frames === 1 ? 'still' : `${s.frames} frames`];
+}
+
 function weightsOf(s) { return JSON.stringify([s.checkpoint, s.quant, s.loras]); }  // a change between jobs reloads them
 
 function jobRow(job, reloads) {
@@ -669,47 +679,50 @@ function jobRow(job, reloads) {
     button.addEventListener('click', run);
     return button;
   };
-  const drop = async () => {
-    const res = await fetch('/studio/queue/' + encodeURIComponent(job.id), { method: 'DELETE' });
-    if (!res.ok && res.status !== 404) showError(errorText(await res.json().catch(() => null), res.status));  // 404: it just ended
+  const send = async (method, suffix = '') => {
+    const res = await fetch('/studio/queue/' + encodeURIComponent(job.id) + suffix, { method });
+    if (!res.ok && res.status !== 404) showError(errorText(await res.json().catch(() => null), res.status));  // 404: it just started or ended
   };
   const acts = el('span', { className: 'acts' },
     act('load', 'put these settings back on the page', () => restoreState(job)),
     act('again', 'queue a copy with a new seed', () => enqueue({ ...s, seed: newSeed() })));
-  if (job.status !== 'stopping')
-    acts.append(job.status === 'running' ? act('stop', 'stop this render; the next job starts', drop)
-                                         : act('×', job.status === 'waiting' ? 'cancel this job' : 'remove from the list', drop));
-  const what = [(s.checkpoint || 'default weights').replace(/\.safetensors$/, ''), s.size || 'auto size',
-                s.frames === 1 ? 'still' : `${s.frames} frames`];
+  if (job.status === 'running') acts.append(act('stop', 'stop this render; the next job starts', () => send('DELETE')));
+  if (job.status === 'waiting')
+    acts.append(act('↑', 'run it earlier', () => send('POST', '/up')), act('↓', 'run it later', () => send('POST', '/down')),
+                act('×', 'cancel this job', () => send('DELETE')));
+  const what = describe(s);
   if (reloads) what.push('reloads weights');
   const status = el('span', { className: 'status ' + (LIVE.has(job.status) ? 'v' : 'dim'), textContent: job.status });
   if (job.status === 'running') status.id = 'job-progress';
   const row = el('div', { className: 'job ' + job.status }, status,
-    el('span', { className: 'prompt', textContent: (s.prompt || '').replace(/\s+/g, ' ').slice(0, 300) || '(no prompt)', title: s.prompt || '' }),
+    el('span', { className: 'prompt', textContent: shortPrompt(s), title: s.prompt || '' }),
     acts, el('span', { className: 'what dim', textContent: what.join(' · ') }));
-  if (job.error) row.append(el('span', { className: 'err', textContent: job.error }));
   return row;
 }
 
 async function loadQueue() {
-  const { version, jobs } = await getJson('/studio/queue');
+  const { version, paused, jobs } = await getJson('/studio/queue');
   page.queueVersion = version;
-  const shown = jobs.filter((j) => j.status !== 'done');  // finished renders move to the history
+  page.paused = paused;
+  const shown = jobs.filter((j) => LIVE.has(j.status) || j.status === 'waiting');  // ended jobs move to the history
   let previous = null;
   $('jobs').replaceChildren(...shown.map((job) => {
     const weights = weightsOf(job.state);
     const row = jobRow(job, job.status === 'waiting' && previous !== null && previous !== weights);
-    if (LIVE.has(job.status) || job.status === 'waiting') previous = weights;
+    previous = weights;
     return row;
   }));
-  $('queue-clear').hidden = !shown.some((j) => j.status === 'waiting');
-  const done = jobs.filter((j) => j.status === 'done');
-  const fresh = page.finished ? done.filter((j) => !page.finished.has(j.id)) : [];
-  page.finished = new Set(done.map((j) => j.id));
-  if (fresh.length) {
-    showOutput(fresh[0].output);  // the newest
-    loadHistory();
-  }
+  page.waiting = shown.filter((j) => j.status === 'waiting').length;
+  $('queue-clear').hidden = !page.waiting;
+  $('paused').hidden = !paused;
+  const ended = jobs.filter((j) => !shown.includes(j));
+  const fresh = page.finished ? ended.filter((j) => !page.finished.has(j.id)) : [];
+  page.finished = new Set(ended.map((j) => j.id));
+  const done = fresh.find((j) => j.status === 'done');  // the newest
+  const failed = fresh.find((j) => j.status === 'failed');
+  if (done) showOutput(done.output);
+  if (failed) showError(`${shortPrompt(failed.state).slice(0, 60)}: ${failed.error || 'render failed'}`);
+  if (fresh.length) loadHistory();
 }
 
 function updateQueue(st) {
@@ -723,30 +736,84 @@ function updateQueue(st) {
 
 // ---------- history ----------
 
+function duration(s) {
+  if (!s) return '';
+  return s < 60 ? `${s.toFixed(1)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+}
+
+function isStill(entry) { return entry.status === 'done' ? isImage(entry.name) : entry.state.frames === 1; }
+
 async function loadHistory() {
-  let list;
-  try { list = await getJson('/studio/history'); } catch { return; }
-  const strip = $('history');
-  strip.replaceChildren();
-  if (!list.length) strip.append(el('span', { className: 'dim', textContent: 'no studio renders yet' }));
-  for (const entry of list) {
+  try { page.history = await getJson('/studio/history'); } catch { return; }
+  const select = $('find-checkpoint');
+  const chosen = select.value;
+  const names = new Set(page.history.map((e) => e.state.checkpoint).filter(Boolean));
+  if (chosen) names.add(chosen);
+  select.replaceChildren(select.options[0], ...[...names].sort().map((n) => el('option', { value: n, textContent: checkpointLabel(n) })));
+  select.value = chosen;
+  drawHistory();
+}
+
+function drawHistory() {
+  const words = $('find').value.toLowerCase().split(/\s+/).filter(Boolean);
+  const checkpoint = $('find-checkpoint').value, kind = $('find-kind').value, status = $('find-status').value;
+  const found = page.history.filter((e) => {
+    const prompt = (e.state.prompt || '').toLowerCase();
+    return words.every((w) => prompt.includes(w)) && (!checkpoint || e.state.checkpoint === checkpoint) &&
+           (!kind || isStill(e) === (kind === 'still')) && (!status || e.status === status);
+  });
+  const shown = found.slice(0, page.limit);
+  const old = new Map([...$('history').querySelectorAll('.past')].map((n) => [n.dataset.key, n]));  // keeps loaded thumbnails
+  const rows = shown.map((e) => {
+    const key = JSON.stringify([e.name, e.date, e.missing_refs]);
+    return old.get(key) || pastRow(e, key);
+  });
+  if (!rows.length)
+    rows.push(el('span', { className: 'dim', textContent: page.history.length ? 'nothing matches' : 'no studio renders yet' }));
+  $('history').replaceChildren(...rows);
+  $('found').textContent = found.length === page.history.length ? '' : `${found.length} of ${page.history.length}`;
+  $('more').hidden = found.length <= shown.length;
+}
+
+function pastRow(entry, key) {
+  const s = entry.state;
+  const is_done = entry.status === 'done';
+  const link = (label, title, run) => {
+    const button = el('button', { type: 'button', className: 'link', textContent: label, title });
+    button.addEventListener('click', run);
+    return button;
+  };
+  let thumb = el('div', { className: 'thumb none', textContent: entry.status });
+  if (is_done) {
     const src = outputUrl(entry.thumb_frame || entry.name);
-    const media = isImage(entry.name) ? el('img', { src, alt: entry.name, loading: 'lazy' })
-                                      : el('video', { src, muted: true, preload: 'metadata' });
-    const x = el('button', { type: 'button', className: 'link x', textContent: '×', title: 'delete the output and its sidecar' });
-    const missing = (entry.missing_refs || []).length;
-    const thumb = el('div', { className: 'thumb', title: entry.name + (missing ? ` (${missing} reference(s) missing)` : '') },
-                     media, el('div', { className: 'name', textContent: entry.name }), x);
-    thumb.addEventListener('click', () => restore(entry));
-    x.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      if (!confirm(`Delete ${entry.name} and its sidecar? Uploaded references are kept.`)) return;
-      const res = await fetch('/studio/history/' + encodeURIComponent(entry.name), { method: 'DELETE' });
-      if (!res.ok) showError(errorText(await res.json().catch(() => null), res.status));
-      loadHistory();
-    });
-    strip.append(thumb);
+    thumb = el('button', { type: 'button', className: 'thumb', title: 'show it in the preview and restore its settings' },
+               isImage(entry.name) ? el('img', { src, alt: '', loading: 'lazy' }) : el('video', { src, muted: true, preload: 'metadata' }));
+    thumb.addEventListener('click', () => { restore(entry); window.scrollTo({ top: 0, behavior: 'smooth' }); });
   }
+  const acts = el('span', { className: 'acts' });
+  if (is_done) acts.append(el('a', { className: 'link', href: outputUrl(entry.name), target: '_blank', textContent: 'open', title: 'full size, in a new tab' }));
+  acts.append(link('load', 'put these settings back on the page', () => { restoreState(entry); window.scrollTo({ top: 0, behavior: 'smooth' }); }));
+  acts.append(is_done ? link('again', 'queue a copy with a new seed', () => enqueue({ ...s, seed: newSeed() }))
+                      : link('retry', 'queue it again with the same seed', () => enqueue(s)));
+  acts.append(link('×', is_done ? 'delete the output and its sidecar' : 'remove from the history', async () => {
+    if (is_done && !confirm(`Delete ${entry.name} and its sidecar? Uploaded references are kept.`)) return;
+    const res = await fetch('/studio/history/' + encodeURIComponent(entry.name), { method: 'DELETE' });
+    if (!res.ok) showError(errorText(await res.json().catch(() => null), res.status));
+    loadHistory();
+  }));
+  const missing = (entry.missing_refs || []).length;
+  const what = [...describe(s), `seed ${s.seed ?? 0}`];
+  if (missing) what.push(`${missing} reference${missing === 1 ? '' : 's'} missing`);
+  const when = [new Date(entry.date * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })];
+  if (entry.seconds) when.push(is_done ? `rendered in ${duration(entry.seconds)}` : `after ${duration(entry.seconds)}`);
+  const text = el('div', { className: 'about' },
+    el('div', { className: 'prompt', textContent: shortPrompt(s), title: s.prompt || '' }),
+    el('div', { className: 'dim', textContent: what.join(' · ') }), el('div', { className: 'dim', textContent: when.join(' · ') }));
+  if (entry.error) text.append(el('div', { className: 'err', textContent: entry.error }));
+  text.append(acts);
+  const row = el('div', { className: 'past' }, thumb, text);
+  row.dataset.key = key;
+  return row;
 }
 
 // ---------- wiring ----------
@@ -779,7 +846,13 @@ function wire() {
   $('add-lora').addEventListener('click', () => addLora());
   $('template').addEventListener('change', insertTemplate);
   $('reseed').addEventListener('click', () => { $('seed').value = newSeed(); });
-  $('queue-clear').addEventListener('click', () => fetch('/studio/queue', { method: 'DELETE' }));
+  $('queue-clear').addEventListener('click', () => {
+    if (page.waiting < 2 || confirm(`Drop ${page.waiting} waiting jobs?`)) fetch('/studio/queue', { method: 'DELETE' });
+  });
+  $('resume').addEventListener('click', () => fetch('/studio/queue/resume', { method: 'POST' }));
+  for (const id of ['find', 'find-checkpoint', 'find-kind', 'find-status'])
+    $(id).addEventListener('input', () => { page.limit = SHOWN_STEP; drawHistory(); });
+  $('more').addEventListener('click', () => { page.limit += SHOWN_STEP; drawHistory(); });
   $('render').addEventListener('click', render);
 }
 

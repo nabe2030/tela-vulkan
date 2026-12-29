@@ -239,6 +239,18 @@ void serve_detail::ServerCore::handle_studio(const httplib::Request& req, httpli
     if (path.starts_with("/studio/output/")) return send_output(res, store, std::string_view(path).substr(15));
   }
   if (req.method == "POST" && path == "/studio/render") return studio_render(req, res);
+  if (req.method == "POST" && path == "/studio/queue/resume") {
+    if (!ready.load(std::memory_order_acquire) || draining.load(std::memory_order_acquire))
+      return send_json(res, 503, openai_error(503, "the engine is still loading"));
+    studio_queue->resume();
+    return send_no_content(res);
+  }
+  for (const auto& [suffix, by] : {std::pair<std::string_view, int>{"/up", -1}, {"/down", 1}}) {
+    if (req.method != "POST" || !path.starts_with("/studio/queue/") || !path.ends_with(suffix)) continue;
+    const std::string id = path.substr(14, path.size() - 14 - suffix.size());
+    if (!studio_queue->move(id, by)) return send_json(res, 404, openai_error(404, "no waiting studio job " + id, "id"));
+    return send_no_content(res);
+  }
   if (req.method == "DELETE" && path == "/studio/queue") {
     studio_queue->clear_waiting();
     return send_no_content(res);
@@ -249,7 +261,8 @@ void serve_detail::ServerCore::handle_studio(const httplib::Request& req, httpli
     return send_no_content(res);
   }
   if (req.method == "DELETE" && path.starts_with("/studio/history/")) {
-    store.remove(bare_name(std::string_view(path).substr(16)));
+    const std::string name = bare_name(std::string_view(path).substr(16));
+    if (!store.remove_job(name)) store.remove(name);
     return send_no_content(res);
   }
   send_json(res, 404, openai_error(404, "no route for " + req.method + " " + req.path));

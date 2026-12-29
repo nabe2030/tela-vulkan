@@ -193,7 +193,11 @@ void test_studio_routes() {
   httplib::Client c("127.0.0.1", server.port());
   c.set_read_timeout(30, 0);
   c.set_write_timeout(30, 0);
-  const auto history_size = [&] { return get_json(c, "/studio/history", "history").size(); };
+  const auto count_history = [&](const std::string& status) {
+    const json past = get_json(c, "/studio/history", "history");
+    return std::size_t(std::count_if(past.begin(), past.end(), [&](const json& e) { return e["status"] == status; }));
+  };
+  const auto history_size = [&] { return count_history("done"); };
 
   require(!hub->watching(), "hub not watching before any studio request");
   {
@@ -257,7 +261,13 @@ void test_studio_routes() {
     require(post_render(c, page) == 202, "POST after the last done 202");
     poll_state(c, "done", "render after the rounds");
     delay_ms = 50;
-    require(history_size() == 12, "failed renders leave no history entry");
+    require(history_size() == 12 && count_history("failed") == 10, "failed renders are kept apart from finished ones: " + std::to_string(history_size()) + " done, " + std::to_string(count_history("failed")) + " failed");
+    std::string failed_id;
+    const json past = get_json(c, "/studio/history", "history");
+    for (const json& e : past)
+      if (e["status"] == "failed") failed_id = e["name"].get<std::string>();
+    const auto del = c.Delete("/studio/history/" + failed_id);
+    require(del && del->status == 204 && count_history("failed") == 9 && history_size() == 12, "DELETE removes one failed job");
   }
   {
     delay_ms = 600;  // longer than the hub's 300 ms watch window
@@ -290,6 +300,14 @@ void test_studio_routes() {
     };
     require(del("/studio/queue/" + id, {{"Origin", "http://evil.example"}}) == 403, "foreign Origin on a queued job: 403");
     require(del("/studio/queue", {{"Origin", "http://evil.example"}}) == 403, "foreign Origin on the queue: 403");
+    const auto post = [&](const std::string& path, const httplib::Headers& h = {}) {
+      const auto res = c.Post(path, h, "", "text/plain");
+      require(res != nullptr, "POST " + path + " answered");
+      return res->status;
+    };
+    require(post("/studio/queue/" + id + "/up") == 204 && post("/studio/queue/" + id + "/down") == 204, "a waiting job moves");
+    require(post("/studio/queue/job-1/up") == 404 && post("/studio/queue/resume") == 204, "unknown job 404, resume 204");
+    require(post("/studio/queue/" + id + "/up", {{"Origin", "http://evil.example"}}) == 403, "foreign Origin on a move: 403");
     require(del("/studio/queue/" + id) == 204 && del("/studio/queue/" + id) == 404, "a waiting job is cancelled once");
     require(version() > before, "/studio/state tells the page that the queue changed");
     require(post_render(c, page) == 202 && del("/studio/queue") == 204, "DELETE /studio/queue clears the waiting jobs");

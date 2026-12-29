@@ -57,6 +57,7 @@ bool Hub::watching() const {
 void Hub::begin(std::string output_name) {
   std::lock_guard<std::mutex> lock(mu_);
   phase_ = Phase::starting, is_studio_ = true, is_stopping_ = false;
+  studio_seconds_ = 0;
   output_ = std::move(output_name), error_.clear();
   peak_bytes_ = 0;
   step_ = steps_ = block_ = blocks_ = 0;
@@ -87,6 +88,7 @@ void Hub::reloading(bool on) {
 
 void Hub::run(bool is_studio) {
   owner_ = is_studio ? Owner::studio : Owner::agent;
+  turn_start_ = std::chrono::steady_clock::now();
   agent_phase_ = Phase::idle;
   if (is_studio && is_studio_) phase_ = Phase::starting;
   step_ = steps_ = block_ = blocks_ = 0;
@@ -127,10 +129,16 @@ void Hub::enter(std::unique_lock<std::mutex>& render, bool is_studio) {
 
 void Hub::leave(std::unique_lock<std::mutex>& render) noexcept {
   std::lock_guard<std::mutex> lock(mu_);
+  if (owner_ == Owner::studio) studio_seconds_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - turn_start_).count();
   owner_ = Owner::none;
   tickets_.pop_front();
   render.unlock();  // under mu_, so while mu_ is held owner_ names the render the engine is on
   turn_.notify_all();
+}
+
+double Hub::studio_seconds() const {
+  std::lock_guard<std::mutex> lock(mu_);
+  return studio_seconds_;
 }
 
 void Hub::stop_studio(const Cancel& cancel) {

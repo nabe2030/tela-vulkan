@@ -95,7 +95,7 @@ struct Rig {
   TempDir tmp;
   Engine engine;
   Hub hub;
-  Store store{tmp.dir / "out"};
+  Store store;
   std::atomic<bool> is_failing{false};
   std::function<void()> before_engine;  // runs with the lock held, before the engine begins: a weight reload
   Queue queue{store, hub, {.render = [this](const cli::RenderSpec& spec, const std::function<void(int)>& on_progress) {
@@ -120,6 +120,8 @@ struct Rig {
   void await_started(std::size_t n) const {
     eventually([&] { return engine.started().size() == n; }, std::to_string(n) + " renders to start");
   }
+  explicit Rig(const fs::path& out = {}) : store(out.empty() ? tmp.dir / "out" : out) {}
+
   std::size_t files() const {
     std::size_t n = 0;
     for (const auto& e : fs::directory_iterator(store.dir())) n += e.is_regular_file() ? 1 : 0;
@@ -138,10 +140,19 @@ void test_order_and_history() {
   const std::uint64_t before = r.queue.version();
   r.engine.let_go(3);
   r.await(c, "done");
+  for (int i = 0; i < 50; ++i) {
+    const std::string next = r.add("next");
+    require(r.hub.state(0, 0, 0)["phase"] != "done" && r.status(next) == "running", "add() never leaves the last render's done on show");
+    r.engine.let_go();
+    r.await(next, "done");
+  }
+  require(r.store.history()[0]["seconds"] > 0.0, "the render time is kept");
   require(r.queue.version() > before, "the version moves with the list");
-  require(r.engine.started() == std::vector<std::string>({"a", "b", "c"}), "jobs run in the order they were added");
-  require(r.store.history().size() == 3, "each finished job is in the history");
-  require(r.queue.list()["jobs"][0]["id"] == c, "finished jobs are listed newest first");
+  const std::vector<std::string> started = r.engine.started();
+  require(std::vector<std::string>(started.begin(), started.begin() + 3) == std::vector<std::string>({"a", "b", "c"}), "jobs run in the order they were added");
+  require(r.store.history().size() == 53, "each finished job is in the history");
+  const json ended = r.queue.list()["jobs"];
+  require(ended.size() == cli::studio::k_max_finished && ended[0]["state"]["prompt"] == "next", "the newest are listed, newest first");
 }
 
 void test_failure_starts_the_next() {
@@ -155,7 +166,10 @@ void test_failure_starts_the_next() {
   for (const json& j : list["jobs"])
     if (j["id"] == a) require(j["error"] == "out of memory" && j["state"]["prompt"] == "a", "with its error and settings");
   require(r.files() == 2, "a failed job leaves no empty output");
-  require(r.queue.remove(a) && r.status(a).empty(), "a failed job can be dismissed");
+  const json past = r.store.history();
+  require(past.size() == 2, "both are in the history");
+  for (const json& e : past)
+    if (e["status"] == "failed") require(e["error"] == "out of memory" && e["state"]["prompt"] == "a" && e["name"] == a, "the failure too");
 }
 
 void test_cancel_waiting_and_clear() {
@@ -183,7 +197,8 @@ void test_stop_running() {
   require(r.status(b) == "running", "the next job starts and is not hit by the same stop");
   r.engine.let_go();
   r.await(b, "done");
-  require(r.store.history().size() == 1, "a stopped job is not in the history");
+  const json past = r.store.history();
+  require(past.size() == 2 && past[1]["status"] == "cancelled" && past[1]["state"]["prompt"] == "a", "a stopped job is kept: " + past.dump());
 }
 
 void test_stop_before_the_engine_begins() {  // tela_render clears the cancel flag when it begins
@@ -254,6 +269,54 @@ void test_turns_alternate() {
   require(r.engine.started() == std::vector<std::string>({"s1", "a1", "s2", "a2", "s3", "a3"}), "both sides take turns");
 }
 
+void test_move() {
+  Rig r;
+  r.add("a");
+  const std::string b = r.add("b"), c = r.add("c"), d = r.add("d");
+  r.await_started(1);
+  require(r.queue.move(d, -1) && r.queue.move(b, 1), "move two waiting jobs");  // b c d -> b d c -> d b c
+  require(r.queue.move(d, -1) && r.queue.move(c, 1), "the ends stay put");
+  require(!r.queue.move("job-1", 1), "an unknown job is reported");
+  r.engine.let_go(4);
+  r.await(c, "done");
+  require(r.engine.started() == std::vector<std::string>({"a", "d", "b", "c"}), "jobs run in the new order");
+}
+
+void test_restart() {
+  const TempDir tmp;
+  const fs::path out = tmp.dir / "out";
+  {
+    Rig r(out);
+    r.add("a");
+    r.add("b");
+    const std::string c = r.add("c");
+    r.await_started(1);
+    require(r.queue.move(c, -1), "c before b");
+  }  // closing the studio stops a
+  {
+    json saved = Store(out).load_queue();
+    require(saved.size() == 3, "the interrupted job is saved with the waiting ones: " + saved.dump());
+    json gone = page("gone");
+    gone["refs"] = {{{"id", "deadbeefdeadbeef"}, {"kind", "picture"}}};
+    saved.push_back({{"id", "job-9"}, {"output", ""}, {"state", gone}});
+    Store(out).save_queue(saved);
+  }
+  Rig r(out);
+  require(r.files() == 3, "each restored job reserves one output");
+  json list = r.queue.list();
+  require(list["paused"] == true && list["jobs"].size() == 4, "the jobs are back: " + list.dump());
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  require(r.engine.started().empty(), "a restart does not start the GPU");
+  const json past = r.store.history();
+  require(past.size() == 1 && past[0]["status"] == "failed", "a job whose reference is gone is kept as failed: " + past.dump());
+  r.engine.let_go(3);
+  r.queue.resume();
+  eventually([&] { return r.engine.started().size() == 3; }, "the restored jobs to run");
+  require(r.engine.started() == std::vector<std::string>({"a", "c", "b"}), "in their saved order");
+  eventually([&] { return r.store.history().size() == 4; }, "all to finish");
+  require(r.queue.list()["paused"] == false && Store(out).load_queue().empty(), "nothing is left to restore");
+}
+
 void test_limits_and_shutdown() {
   Rig r;
   const std::string a = r.add("a");
@@ -270,7 +333,7 @@ void test_limits_and_shutdown() {
   r.add("never");
   r.queue.request_stop();
   r.queue.join();
-  require(r.status(a) == "cancelled" && r.engine.started().size() == 1, "a shutdown stops the running job and starts no other");
+  require(r.status(a) == "waiting" && r.engine.started().size() == 1, "a shutdown stops the running job and starts no other");
   require(status_of(page("late")) == 503, "no jobs after a shutdown");
 }
 
@@ -286,6 +349,8 @@ int main() {
     test_stop_behind_an_agent();
     test_agent_cancel_spares_the_studio();
     test_turns_alternate();
+    test_move();
+    test_restart();
     test_limits_and_shutdown();
   });
 }

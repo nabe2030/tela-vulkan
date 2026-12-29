@@ -53,6 +53,7 @@ class Hub {
 
   void enter(std::unique_lock<std::mutex>& render, bool is_studio);  // in the order asked; throws if stopped meanwhile
   void leave(std::unique_lock<std::mutex>& render) noexcept;
+  double studio_seconds() const;  // how long the render started by begin() held the engine; 0 if it never did
 
   using Cancel = std::function<void()>;    // tela_cancel: stops whatever the engine is rendering
   void stop_studio(const Cancel& cancel);  // the studio render started by begin(): in the engine, or still waiting for it
@@ -75,6 +76,8 @@ class Hub {
   std::condition_variable turn_;
   std::deque<std::uint64_t> tickets_;  // the render holding the lock first, then those waiting for it
   std::uint64_t next_ticket_ = 1;
+  std::chrono::steady_clock::time_point turn_start_;
+  double studio_seconds_ = 0;
   std::chrono::milliseconds window_;
   Clock::time_point touched_{};
   bool has_touched_ = false;
